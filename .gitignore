@@ -1,0 +1,43 @@
+# --- Build output ---
+/build/
+/build*/
+*.o
+*.a
+*.so
+*.so.*
+*.lo
+*.la
+*.d
+
+# --- CMake in-source / generated artifacts ---
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+CPackConfig.cmake
+CPackSourceConfig.cmake
+install_manifest.txt
+Makefile
+config.h
+src/config.h
+src/mdlib/config.h
+*.pc
+src/mdlib/buildinfo.h
+
+# --- GCD/CPM data & simulation outputs ---
+*.bin
+*.tpr
+*.edr
+*.trr
+*.xtc
+*.cpt
+*.gro
+*.log
+BulkOUT.dat
+out_charge.txt
+
+# --- misc ---
+*~
+\#*\#
+.DS_Store
+AGENTS.md
