@@ -200,15 +200,25 @@ real getPhiKOfElectrode(gmx_pme_t pme, real *grid,
 void getPhiOfElectrode(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, pme_atomcomm_t *atcForSpline, real rcutoff, matrix box, real ewaldcoeff, int NUserSelectGrid,
 					   real *UserSelectPosition, real *UserSetPot, real *externElectrodePot, real *externElectrodeReal, real *externElectrodeRec)
 {
-	static int natoms, order;
-	static int nx, ny, nz, pnx, pny, pnz;
-	static real spacing_x, spacing_y, spacing_z, boxX, boxY, boxZ, eta, rlist;
-	static int bFirst = 1;
+	/* Cached geometry.
+	 * [parallel] Thread-local per-rank state; original shared declarations:
+	 *   static int natoms, order;
+	 *   static int nx, ny, nz, pnx, pny, pnz;
+	 *   static real spacing_x, spacing_y, spacing_z, boxX, boxY, boxZ, eta, rlist;
+	 *   static int bFirst = 1;
+	 */
+	static GMX_GCD_THREAD_LOCAL int natoms, order;
+	static GMX_GCD_THREAD_LOCAL int nx, ny, nz, pnx, pny, pnz;
+	static GMX_GCD_THREAD_LOCAL real spacing_x, spacing_y, spacing_z, boxX, boxY, boxZ, eta, rlist;
+	static GMX_GCD_THREAD_LOCAL int bFirst = 1;
 
 	int i, j, i0, j0, k0, pmeidx;
 	int *idxptr;
 	real qn, xnX, xnY, xnZ, deltaX, deltaY, deltaZ, rij;
-	static real *PotRec, *PotReal, *Pot3dc, *PotRealTemp;
+	/* Per-site potential buffers; [parallel] thread-local per-rank
+	 * (original: static real *PotRec, *PotReal, *Pot3dc, *PotRealTemp;)
+	 */
+	static GMX_GCD_THREAD_LOCAL real *PotRec, *PotReal, *Pot3dc, *PotRealTemp;
 
 	if (bFirst)
 	{
@@ -384,14 +394,18 @@ void getChargeOfElectrode(gmx_pme_t pme, int NUserSelectGrid, float *inv_MatrixA
 	// static double *VectorBplus2; /* for constant current */
 	/* charge tuning */
 	// static double *dElectrodeCharge1V, sumCharge1V = 0.0;
-	static int bFirst = 1;
+	/* [parallel] thread-local per-rank (original: static int bFirst = 1;) */
+	static GMX_GCD_THREAD_LOCAL int bFirst = 1;
 	int i, ii;
 	// real nowQset;
 	// static float *Usersetcurrents; // for current
 	// static int index_current = 0;
 	// static int numofcurrents;
-	static double *ElectrodeCharge_ext;   
-    static double *VectorB_ext;           
+	/* Solve work vectors; [parallel] thread-local per-rank (original:
+	 *   static double *ElectrodeCharge_ext; static double *VectorB_ext;)
+	 */
+	static GMX_GCD_THREAD_LOCAL double *ElectrodeCharge_ext;   
+    static GMX_GCD_THREAD_LOCAL double *VectorB_ext;           
 	/* System size: NUserSelectGrid electrode sites plus one constraint unknown. */
 	int dim = NUserSelectGrid + 1;
 	if (bFirst)
@@ -530,10 +544,18 @@ void getChargeOfElectrode(gmx_pme_t pme, int NUserSelectGrid, float *inv_MatrixA
 void force_callz(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, real rcutoff, matrix box, real ewaldcoeff, int NUserSelectGrid,
 				 real *UserSelectPosition, real *UserSetPot, real *externElectrodePot, real *externElectrodeReal, real *externElectrodeRec, real *chargeA)
 {
-	static int natoms, order;
-	static int nx, ny, nz, pnx, pny, pnz;
-	static real spacing_x, spacing_y, spacing_z, boxX, boxY, boxZ, alpha, alpha2, alpha3, eta, eta2, eta3, rcutoff2, sqrtM_PI;
-	static int bFirst = 1;
+	/* Cached geometry and kernel constants.
+	 * [parallel] thread-local per-rank (original shared declarations:
+	 *   static int natoms, order;
+	 *   static int nx, ny, nz, pnx, pny, pnz;
+	 *   static real spacing_x, spacing_y, spacing_z, boxX, boxY, boxZ,
+	 *               alpha, alpha2, alpha3, eta, eta2, eta3, rcutoff2, sqrtM_PI;
+	 *   static int bFirst = 1;)
+	 */
+	static GMX_GCD_THREAD_LOCAL int natoms, order;
+	static GMX_GCD_THREAD_LOCAL int nx, ny, nz, pnx, pny, pnz;
+	static GMX_GCD_THREAD_LOCAL real spacing_x, spacing_y, spacing_z, boxX, boxY, boxZ, alpha, alpha2, alpha3, eta, eta2, eta3, rcutoff2, sqrtM_PI;
+	static GMX_GCD_THREAD_LOCAL int bFirst = 1;
 
 	int i, j, i0, j0, k0, pmeidx, index;
 	int *idxptr;
@@ -635,10 +657,17 @@ void force_callz(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, real rcutoff, m
  */
 void getPhiOfBulk(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, matrix box, real *boundary, double *externBulkPot)
 {
-	static int natoms, order;
-	static int nx, ny, nz, pnx, pny, pnz, calnx, calny, calnz;
-	static real spacing_x, spacing_y, spacing_z, boxX, boxY, boxZ;
-	static int bFirst = 1;
+	/* Cached geometry.
+	 * [parallel] thread-local per-rank (original shared declarations:
+	 *   static int natoms, order;
+	 *   static int nx, ny, nz, pnx, pny, pnz, calnx, calny, calnz;
+	 *   static real spacing_x, spacing_y, spacing_z, boxX, boxY, boxZ;
+	 *   static int bFirst = 1;)
+	 */
+	static GMX_GCD_THREAD_LOCAL int natoms, order;
+	static GMX_GCD_THREAD_LOCAL int nx, ny, nz, pnx, pny, pnz, calnx, calny, calnz;
+	static GMX_GCD_THREAD_LOCAL real spacing_x, spacing_y, spacing_z, boxX, boxY, boxZ;
+	static GMX_GCD_THREAD_LOCAL int bFirst = 1;
 	real xnZ;
 	int boundary_low, boundary_top, loopN;
 	int index, i0, j0, k0, pmeidx;
@@ -717,8 +746,11 @@ void getPhiOfBulk(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, matrix box, re
 void getPhiOfElectrodeRerun(gmx_pme_t pme, int NUserSelectGrid, float *MatrixA, real *electrodeReal, real *electrodeRec,
 							double *electrodeCharge, double *externAllElectrodePot, double *externAvePosPot, double *externAveNegPot)
 {
-	static double *allElectrodePot;
-	static int bFirst = 1;
+	/* [parallel] thread-local per-rank (original shared declarations:
+	 *   static double *allElectrodePot; static int bFirst = 1;)
+	 */
+	static GMX_GCD_THREAD_LOCAL double *allElectrodePot;
+	static GMX_GCD_THREAD_LOCAL int bFirst = 1;
 	double avePosPot = 0.0, aveNegPot = 0.0;
 	int i, ii;
 	if (bFirst)

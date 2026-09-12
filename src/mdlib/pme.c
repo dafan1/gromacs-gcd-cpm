@@ -4121,40 +4121,43 @@ int gmx_pme_do(gmx_pme_t pme,
 	 * itpgcd.bin, inv_MatrixA_cc.bin and MatrixA.bin. The buffers below hold
 	 * the electrode-site potentials, charges, the prescribed-potential
 	 * waveform and the diagnostic averages.
+	 *
+	 * [parallel] All of this state is thread-local (per-rank) under
+	 * thread-MPI; GMX_GCD_THREAD_LOCAL is defined in include/pme.h.
 	 * ------------------------------------------------------------------
 	 */
 	/*  User input parameters */
 	FILE        *GCDparameters;
     FILE        *getMatrixA;
-	static real *UserSelectPosition, *potElectrodeOut,*potElectrodeRealOut,*potElectrodeRecOut, *UserSetPot, *UserSetCurvePot;  /* potReal and potRec output buffers */
-	static int  *UserElectrodeID;
-	static double *externPot, *externPotReal, *externPotRec, *externElectrodeCharge,  externBulkPot, externBulkPot2, potBulkOut, potBulkOut2, *allElectrodePot, avePosPot, aveNegPot, *externAllElectrodePot, externAvePosPot, externAveNegPot, PosUserSetOutputAve, NegUserSetOutputAve; /* MatrixA and electrode-potential rerun buffers */
-	static int  NAllAtoms, NUserSelectGrid, freqCal, freqOut, bOutputPot = 0, ncount = 0, ncountCalPot = 0; 
-	static float *inv_MatrixA, *MatrixA;
-	static real *boundary, *boundary2;
-	static real rcutoff;
+	static GMX_GCD_THREAD_LOCAL real *UserSelectPosition, *potElectrodeOut,*potElectrodeRealOut,*potElectrodeRecOut, *UserSetPot, *UserSetCurvePot;  /* potReal and potRec output buffers */
+	static GMX_GCD_THREAD_LOCAL int  *UserElectrodeID;
+	static GMX_GCD_THREAD_LOCAL double *externPot, *externPotReal, *externPotRec, *externElectrodeCharge,  externBulkPot, externBulkPot2, potBulkOut, potBulkOut2, *allElectrodePot, avePosPot, aveNegPot, *externAllElectrodePot, externAvePosPot, externAveNegPot, PosUserSetOutputAve, NegUserSetOutputAve; /* MatrixA and electrode-potential rerun buffers */
+	static GMX_GCD_THREAD_LOCAL int  NAllAtoms, NUserSelectGrid, freqCal, freqOut, bOutputPot = 0, ncount = 0, ncountCalPot = 0; 
+	static GMX_GCD_THREAD_LOCAL float *inv_MatrixA, *MatrixA;
+	static GMX_GCD_THREAD_LOCAL real *boundary, *boundary2;
+	static GMX_GCD_THREAD_LOCAL real rcutoff;
 	int  		idx, index, ElectrodeIDtempi, ElectrodeIDtempj;
     int         gcdtrashint[99];
     real        gcdtrashreal;
 	FILE 		*BulkPotOut=NULL, *ElectrodePotOut=NULL;
 	char 		debug_BulkPot[30]="BulkOUT.dat";
-	static real *Phiofelectrode_cc, PosUserSetOutput, NegUserSetOutput; /* electrode potential (constant current) */
-	static int bFirst = 1, bFirst1 = 1;
-    static int CycleDivision, CycleStartIntPosition, CycleEndIntPosition, CPMVoltageMode;
-    static real CycleStartPosition, CycleEndPosition;
+	static GMX_GCD_THREAD_LOCAL real *Phiofelectrode_cc, PosUserSetOutput, NegUserSetOutput; /* electrode potential (constant current) */
+	static GMX_GCD_THREAD_LOCAL int bFirst = 1, bFirst1 = 1;
+    static GMX_GCD_THREAD_LOCAL int CycleDivision, CycleStartIntPosition, CycleEndIntPosition, CPMVoltageMode;
+    static GMX_GCD_THREAD_LOCAL real CycleStartPosition, CycleEndPosition;
 
     // static int nPos = 0, nNeg = 0;
     // static double accumPos = 0.0, accumNeg = 0.0, avePos = 0.0, aveNeg = 0.0;
     double accumPos, accumNeg, accumPosUserSet, accumNegUserSet, UserSetPotMultiplier;
     // int indexPos = CreateVector2(NUserSelectGrid);
     // int indexNeg = CreateVector2(NUserSelectGrid);
-    static real CycleCurrentPercentage = 0.0, CycleCurrentPercentageDecimal = 0.0, CycleCurrentPercentageDecimalSin = 0.0;
+    static GMX_GCD_THREAD_LOCAL real CycleCurrentPercentage = 0.0, CycleCurrentPercentageDecimal = 0.0, CycleCurrentPercentageDecimalSin = 0.0;
 
-    static int *indexPos;
-    static int *indexNeg;
+    static GMX_GCD_THREAD_LOCAL int *indexPos;
+    static GMX_GCD_THREAD_LOCAL int *indexNeg;
 
-    static int idxPos = 0, idxNeg = 0;
-    static int index_potential = 0;
+    static GMX_GCD_THREAD_LOCAL int idxPos = 0, idxNeg = 0;
+    static GMX_GCD_THREAD_LOCAL int index_potential = 0;
 
 	if(bFirst)
 	{		
@@ -4703,7 +4706,10 @@ int gmx_pme_do(gmx_pme_t pme,
 		{
 			chargeA[index] = 0.1;
 		}
-		static pme_atomcomm_t *atcForSpline;
+		/* B-spline data of the electrode sites.
+		 * [parallel] thread-local per-rank (original: static pme_atomcomm_t *atcForSpline;)
+		 */
+		static GMX_GCD_THREAD_LOCAL pme_atomcomm_t *atcForSpline;
 		if(bFirst1)
 		{
 			snew(atcForSpline,1);// atcForSpline            = &pme->atc_energy;

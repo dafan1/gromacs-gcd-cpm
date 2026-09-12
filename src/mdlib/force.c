@@ -67,13 +67,18 @@
 #include "mpelogging.h"
 #include "gmx_omp_nthreads.h"
 
-/* Three global variables for 3DC correction */
+/* Three global variables for 3DC correction.
+ * [parallel] Per-rank state (see include/pme.h). The original shared
+ * definitions are kept for reference:
+ *   real ElectricField; real ONE_4pi_eps; int ThreedOrThreedc;
+ *   int GCDPstep; real GCDQ;
+ */
  // add 2 parameter for GCD
-real ElectricField;
-real ONE_4pi_eps;
-int  ThreedOrThreedc;
-int GCDPstep;
-real GCDQ;
+GMX_GCD_THREAD_LOCAL real ElectricField;
+GMX_GCD_THREAD_LOCAL real ONE_4pi_eps;
+GMX_GCD_THREAD_LOCAL int  ThreedOrThreedc;
+GMX_GCD_THREAD_LOCAL int GCDPstep;
+GMX_GCD_THREAD_LOCAL real GCDQ;
 void ns(FILE              *fp,
         t_forcerec        *fr,
         rvec               x[],
@@ -481,9 +486,14 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
          *      accumulate/output the layer-charge diagnostics.
          * ------------------------------------------------------------------
          */
-        /* GCD control state */
-		static int bFirst = 1, bCalculatQ=1, CalcQcounter=0, NelectrodeAtom, NelectrodeAtomOuter, NelectrodeAtomInner, CalcQfreq, OutQfreq;
-		static real *ElectrodeQ, *ElectrodeQ_avg;
+        /* GCD control state.
+         * [parallel] Thread-local so every rank keeps its own counters and
+         * buffers (original shared declarations kept for reference):
+         *   static int bFirst = 1, bCalculatQ=1, CalcQcounter=0, ...;
+         *   static real *ElectrodeQ, *ElectrodeQ_avg;
+         */
+		static GMX_GCD_THREAD_LOCAL int bFirst = 1, bCalculatQ=1, CalcQcounter=0, NelectrodeAtom, NelectrodeAtomOuter, NelectrodeAtomInner, CalcQfreq, OutQfreq;
+		static GMX_GCD_THREAD_LOCAL real *ElectrodeQ, *ElectrodeQ_avg;
 		FILE        *GCDparameters;
         real tmpgcd;
         int trashgcd[99];
@@ -603,15 +613,25 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			bCalculatQ = 0;
 		}
 		
-		static double Qlow = 0.0, Qupper = 0.0, Qlow1 =0.0, Qupper1 =0.0;
-		static int bOutQ = 0, OutQcount = 0;
+		/* Layer-charge accumulation state.
+		 * [parallel] Thread-local per-rank state (original shared declarations
+		 * kept for reference):
+		 *   static double Qlow=0.0, Qupper=0.0, Qlow1=0.0, Qupper1=0.0;
+		 *   static int bOutQ=0, OutQcount=0;
+		 *   static double *QlowLayer, *QupperLayer;
+		 *   static int Nlayer=36, eachLayer=0;
+		 *   static int bFirstInitQLayer=1;
+		 *   static int ncountCalQ=0;
+		 */
+		static GMX_GCD_THREAD_LOCAL double Qlow = 0.0, Qupper = 0.0, Qlow1 =0.0, Qupper1 =0.0;
+		static GMX_GCD_THREAD_LOCAL int bOutQ = 0, OutQcount = 0;
 		
-		static double *QlowLayer, *QupperLayer;
-		static int    Nlayer = 36, eachLayer = 0;	
+		static GMX_GCD_THREAD_LOCAL double *QlowLayer, *QupperLayer;
+		static GMX_GCD_THREAD_LOCAL int    Nlayer = 36, eachLayer = 0;	
 		double 		  tempQlow, tempQup;
-		static int    bFirstInitQLayer=1;
+		static GMX_GCD_THREAD_LOCAL int    bFirstInitQLayer=1;
 		int 		  index2;
-		static int    ncountCalQ = 0;
+		static GMX_GCD_THREAD_LOCAL int    ncountCalQ = 0;
 		FILE 		  *QlayerOut=NULL;
 		if(bFirstInitQLayer==1)
 		{

@@ -50,12 +50,26 @@
 extern "C" {
 #endif
 
-/* GCD/CPM global parameters */
-extern real ElectricField;
-extern real ONE_4pi_eps;
-extern int  ThreedOrThreedc;
-extern int GCDPstep;
-extern real GCDQ;
+/* GCD/CPM global parameters.
+ *
+ * [parallel] These are per-rank state. Under thread-MPI every rank runs as a
+ * separate pthread, so GMX_GCD_THREAD_LOCAL (= __thread) gives each rank its
+ * own copy and prevents ranks from overwriting each other's values.
+ * The original shared declarations are kept below for reference:
+ *   extern real ElectricField;
+ *   extern real ONE_4pi_eps;
+ *   extern int  ThreedOrThreedc;
+ *   extern int GCDPstep;
+ *   extern real GCDQ;
+ */
+#ifndef GMX_GCD_THREAD_LOCAL
+#define GMX_GCD_THREAD_LOCAL __thread
+#endif
+extern GMX_GCD_THREAD_LOCAL real ElectricField;
+extern GMX_GCD_THREAD_LOCAL real ONE_4pi_eps;
+extern GMX_GCD_THREAD_LOCAL int  ThreedOrThreedc;
+extern GMX_GCD_THREAD_LOCAL int GCDPstep;
+extern GMX_GCD_THREAD_LOCAL real GCDQ;
 
 typedef real *splinevec[DIM];
 
