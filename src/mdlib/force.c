@@ -513,6 +513,29 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
             fread(&NelectrodeAtomInner,sizeof(int),1,GCDparameters);
             fread(&CalcQfreq,sizeof(int),1,GCDparameters);
             fread(&OutQfreq,sizeof(int),1,GCDparameters);
+			/* [parallel] Read the rest of itpgcd.bin to obtain UserElectrodeID
+			 * (record -> global atom index) and build the index map. The
+			 * electrode-record index is NOT necessarily equal to the atom
+			 * index, so all code that mixes them must use this map. */
+			{
+				int   NAllAtoms_f, NUserSelectGrid_f, freqCal_f, freqOut_f, ii_f;
+				real  rcutoff_f, bnd_f[4], rec4_f[4];
+				int  *uid_f = NULL;
+				fread(&NAllAtoms_f, sizeof(int), 1, GCDparameters);
+				fread(&rcutoff_f, sizeof(real), 1, GCDparameters);
+				fread(&freqCal_f, sizeof(int), 1, GCDparameters);
+				fread(&freqOut_f, sizeof(int), 1, GCDparameters);
+				fread(bnd_f, sizeof(real), 4, GCDparameters);
+				fread(&NUserSelectGrid_f, sizeof(int), 1, GCDparameters);
+				snew(uid_f, NUserSelectGrid_f);
+				for (ii_f = 0; ii_f < NUserSelectGrid_f; ii_f++)
+				{
+					fread(rec4_f, sizeof(real), 4, GCDparameters);
+					fread(&uid_f[ii_f], sizeof(int), 1, GCDparameters);
+				}
+				gcd_build_atom_map(uid_f, NUserSelectGrid_f, NAllAtoms_f);
+				sfree(uid_f);
+			}
             fclose(GCDparameters);
 			if (MASTER(cr))
 			{
@@ -564,16 +587,17 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 					int *gatindex = cr->dd->gatindex;
 					for(index=0;index<md->homenr;index++)
 					{
-						if (gatindex[index] >= NelectrodeAtom)
+						if (!gcd_is_electrode_atom(gatindex[index]))
 							ThreeDCZtemp1 += x[index][ZZ]*md->chargeA[index];
 					}
 					gmx_sum(1, &ThreeDCZtemp1, cr);
 				}
 				else
 				{
-					for(index=NelectrodeAtom;index<md->homenr;index++)
+					for(index=0;index<md->homenr;index++)
 					{
-						ThreeDCZtemp1 += x[index][ZZ]*md->chargeA[index];
+						if (!gcd_is_electrode_atom(index))
+							ThreeDCZtemp1 += x[index][ZZ]*md->chargeA[index];
 					}
 				}
 				ElectricField = 4*M_PI*ONE_4pi_eps/(box[XX][XX]*box[YY][YY]*box[ZZ][ZZ])*ThreeDCZtemp1*ENM2DEBYE*DEBYE2ENM;;
@@ -584,7 +608,8 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			 * below builds the potential at the electrode sites from the bulk
 			 * charges only. The induced charges are recomputed and restored to
 			 * md->chargeA right after the solve.
-			 * Under DD clear only the local electrode atoms.
+			 * Electrode atoms are identified through gcd_is_electrode_atom()
+			 * (the electrode-record index is not the atom index).
 			 */
 			if (DOMAINDECOMP(cr))
 			{
@@ -593,7 +618,7 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 				for (l = 0; l < md->homenr; l++)
 				{
 					g = gatindex[l];
-					if (g < NelectrodeAtom)
+					if (gcd_is_electrode_atom(g))
 					{
 						md->chargeA[l] = 0.0;
 					}
@@ -601,9 +626,12 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			}
 			else
 			{
-				for(index=0;index<NelectrodeAtom;index++)
+				for(index=0;index<md->homenr;index++)
 				{
-					md->chargeA[index] = 0.0;
+					if (gcd_is_electrode_atom(index))
+					{
+						md->chargeA[index] = 0.0;
+					}
 				}
 			}
 			
@@ -654,17 +682,18 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			if (DOMAINDECOMP(cr))
 			{
 				int *gatindex = cr->dd->gatindex;
-				int l, g;
+				int l, g, rec;
 				for (g = 0; g < NelectrodeAtom; g++)
 				{
 					ElectrodeQ[g] = 0.0;
 				}
 				for (l = 0; l < md->homenr; l++)
 				{
-					g = gatindex[l];
-					if (g < NelectrodeAtom)
+					g   = gatindex[l];
+					rec = gcd_record_of_atom(g);
+					if (rec >= 0)
 					{
-						ElectrodeQ[g] = md->chargeA[l];
+						ElectrodeQ[rec] = md->chargeA[l];
 					}
 				}
 				gmx_sum(NelectrodeAtom, ElectrodeQ, cr);
@@ -675,7 +704,7 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 				for (l = 0; l < md->homenr; l++)
 				{
 					g = gatindex[l];
-					if (g < NelectrodeAtom)
+					if (gcd_is_electrode_atom(g))
 					{
 						md->chargeA[l] = 0.0;
 					}
@@ -683,12 +712,19 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			}
 			else
 			{
-				for(index=0;index<NelectrodeAtom;index++)
+				int rec, a;
+				for(rec=0;rec<NelectrodeAtom;rec++)
 				{
-					ElectrodeQ[index] = md->chargeA[index];
+					a = gcd_atom_of_record(rec);
+					if (a < 0)
+					{
+						ElectrodeQ[rec] = 0.0;
+						continue;
+					}
+					ElectrodeQ[rec] = md->chargeA[a];
 					//ElectrodeQ_avg is to mean ElectrodeQ
-					ElectrodeQ_avg[index] += ElectrodeQ[index];
-					md->chargeA[index] = 0;
+					ElectrodeQ_avg[rec] += ElectrodeQ[rec];
+					md->chargeA[a] = 0;
 				}
 			}
 			bCalculatQ = 0;
@@ -780,21 +816,27 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 		if (DOMAINDECOMP(cr))
 		{
 			int *gatindex = cr->dd->gatindex;
-			int l, g;
+			int l, g, rec;
 			for (l = 0; l < md->homenr; l++)
 			{
-				g = gatindex[l];
-				if (g < NelectrodeAtom)
+				g   = gatindex[l];
+				rec = gcd_record_of_atom(g);
+				if (rec >= 0)
 				{
-					md->chargeA[l] = ElectrodeQ[g];
+					md->chargeA[l] = ElectrodeQ[rec];
 				}
 			}
 		}
 		else
 		{
-			for(index=0;index<NelectrodeAtom;index++)
+			int rec, a;
+			for(rec=0;rec<NelectrodeAtom;rec++)
 			{
-				md->chargeA[index] = ElectrodeQ[index];
+				a = gcd_atom_of_record(rec);
+				if (a >= 0)
+				{
+					md->chargeA[a] = ElectrodeQ[rec];
+				}
 			}
 		}
 		

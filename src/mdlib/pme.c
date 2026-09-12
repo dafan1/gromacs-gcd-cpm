@@ -4487,14 +4487,16 @@ int gmx_pme_do(gmx_pme_t pme,
 			}
 			for (l = 0; l < homenr; l++)
 			{
-				g = gatindex ? gatindex[l] : l;
-				if (g < NUserSelectGrid)
+				int rec;
+				g   = gatindex ? gatindex[l] : l;
+				rec = gcd_record_of_atom(g);
+				if (rec >= 0)
 				{
 					/* Minimum-image difference, so a periodic wrap of the
 					 * stored coordinates is not flagged as a mismatch. */
-					double dx = fabs((double)x[l][XX] - (double)UserSelectPosition[3 * g    ]);
-					double dy = fabs((double)x[l][YY] - (double)UserSelectPosition[3 * g + 1]);
-					double dz = fabs((double)x[l][ZZ] - (double)UserSelectPosition[3 * g + 2]);
+					double dx = fabs((double)x[l][XX] - (double)UserSelectPosition[3 * rec    ]);
+					double dy = fabs((double)x[l][YY] - (double)UserSelectPosition[3 * rec + 1]);
+					double dz = fabs((double)x[l][ZZ] - (double)UserSelectPosition[3 * rec + 2]);
 					double dev;
 					if (dx > box[XX][XX] / 2) dx = box[XX][XX] - dx;
 					if (dy > box[YY][YY] / 2) dy = box[YY][YY] - dy;
@@ -4503,10 +4505,10 @@ int gmx_pme_do(gmx_pme_t pme,
 					if (dev > 1e-3)
 					{
 						gmx_fatal(FARGS,
-								  "GCD/CPM: electrode-site assumption violated. Global atom %d is an electrode site but its coordinates (%g, %g, %g) do not match UserSelectPosition (%g, %g, %g). The electrode sites must be the first NUserSelectGrid global atoms and UserSelectPosition must equal their positions.",
-								  g,
+								  "GCD/CPM: electrode-site mapping inconsistent. Global atom %d maps to electrode record %d but its coordinates (%g, %g, %g) do not match UserSelectPosition (%g, %g, %g). Check the UserElectrodeID entries in itpgcd.bin.",
+								  g, rec,
 								  (double)x[l][XX], (double)x[l][YY], (double)x[l][ZZ],
-								  (double)UserSelectPosition[3 * g], (double)UserSelectPosition[3 * g + 1], (double)UserSelectPosition[3 * g + 2]);
+								  (double)UserSelectPosition[3 * rec], (double)UserSelectPosition[3 * rec + 1], (double)UserSelectPosition[3 * rec + 2]);
 					}
 				}
 			}
@@ -4840,22 +4842,17 @@ int gmx_pme_do(gmx_pme_t pme,
 	 */
 	if(bCalcQ)
 	{
-		/* Temporarily give the electrode sites a small charge so that
-		 * spread_on_grid() builds their B-spline coefficients. The charges are
-		 * reset to zero right after the splines have been computed.
-		 */
+		/* The electrode splines are now built from a dedicated dummy charge
+		 * array (elecQ), so the temporary chargeA manipulation is no longer
+		 * needed. Original code kept for reference:
 		if (pme->nnodes == 1)
 		{
-			/* Single rank: atoms 0..NUserSelectGrid-1 are the electrode sites,
-			 * so temporarily give them a small charge for the spline build
-			 * (reset to zero below). Under DD the local atoms 0..N-1 are not
-			 * the electrode sites, so this must be skipped.
-			 */
 			for(index=0;index<NUserSelectGrid;index++)
 			{
 				chargeA[index] = 0.1;
 			}
 		}
+		 */
 		/* B-spline data of the electrode sites.
 		 * [parallel] thread-local per-rank (original: static pme_atomcomm_t *atcForSpline;)
 		 */
@@ -4898,8 +4895,29 @@ int gmx_pme_do(gmx_pme_t pme,
 			}
 			else
 			{
-				atcForSpline->x         = x;
-				atcForSpline->q         = charge;		
+				/* [parallel] Single rank: build the electrode splines from the
+				 * actual electrode atoms, in record order
+				 * (record j -> atom gcd_atom_of_record(j)). */
+				int ii;
+				if (elecX == NULL)
+				{
+					snew(elecX, NUserSelectGrid);
+					snew(elecQ, NUserSelectGrid);
+				}
+				for (ii = 0; ii < NUserSelectGrid; ii++)
+				{
+					int a = gcd_atom_of_record(ii);
+					if (a < 0)
+					{
+						a = ii; /* should not happen */
+					}
+					elecX[ii][XX] = x[a][XX];
+					elecX[ii][YY] = x[a][YY];
+					elecX[ii][ZZ] = x[a][ZZ];
+					elecQ[ii]     = 0.1;
+				}
+				atcForSpline->x         = elecX;
+				atcForSpline->q         = elecQ;
 				int tempNthread;
 				tempNthread  = pme->nthread;
 				pme->nthread = 1;
@@ -4921,6 +4939,9 @@ int gmx_pme_do(gmx_pme_t pme,
 				printf("ind[%d]=%d,xtpr[%d][0]=%f,theta[0][%d*order+0]=%f\n",index,ii,ii,atc->fractx[ii][0],ii,spline->theta[0][ii*4+0]);
 			}
 		}
+		/* The temporary chargeA reset is no longer needed (see above); the
+		 * electrode charges are cleared by force.c before the solve.
+		 * Original code kept for reference:
 		if (pme->nnodes == 1)
 		{
 			for(index=0;index<NUserSelectGrid;index++)
@@ -4928,6 +4949,7 @@ int gmx_pme_do(gmx_pme_t pme,
 				chargeA[index] = 0.0;
 			}
 		}
+		 */
 
         
         /* Evaluate the prescribed-potential waveform UserSetCurvePot for this
@@ -5175,17 +5197,32 @@ int gmx_pme_do(gmx_pme_t pme,
 			getChargeOfElectrode(pme, NUserSelectGrid, inv_MatrixA, potElectrodeOut, externElectrodeCharge, Qglob, Phiofelectrode_cc);
 			for (index = 0; index < homenr; index++)
 			{
-				int g = gatindex ? gatindex[index] : index;
-				if (g < NUserSelectGrid)
+				int g   = gatindex ? gatindex[index] : index;
+				int rec = gcd_record_of_atom(g);
+				if (rec >= 0)
 				{
-					charge[index] = Qglob[g];
+					charge[index] = Qglob[rec];
 				}
 			}
 		}
 		else
 		{
+			int rec, a;
+			if (Qglob == NULL)
+			{
+				snew(Qglob, NUserSelectGrid);
+			}
 			getPhiOfElectrode(pme, grid, atc, atcForSpline, rcutoff, box, ewaldcoeff, NUserSelectGrid, UserSelectPosition, UserSetCurvePot, potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut);
-			getChargeOfElectrode(pme, NUserSelectGrid, inv_MatrixA, potElectrodeOut, externElectrodeCharge, chargeA, Phiofelectrode_cc);
+			getChargeOfElectrode(pme, NUserSelectGrid, inv_MatrixA, potElectrodeOut, externElectrodeCharge, Qglob, Phiofelectrode_cc);
+			/* [parallel] Map the record-order charges back to the atoms. */
+			for (rec = 0; rec < NUserSelectGrid; rec++)
+			{
+				a = gcd_atom_of_record(rec);
+				if (a >= 0)
+				{
+					charge[a] = Qglob[rec];
+				}
+			}
 		}
         // printf("Calculating average electrode potential...\n");
 

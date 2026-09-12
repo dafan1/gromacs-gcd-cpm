@@ -2,6 +2,63 @@
 #include "gcd_cpm.h"
 
 /*
+ * [parallel] Electrode-index <-> atom-index mapping.
+ *
+ * The electrode sites (records) are indexed 0..NUserSelectGrid-1, while their
+ * corresponding global atom indices are given by UserElectrodeID[j]. These are
+ * NOT necessarily equal, so every place that mixes the two must go through
+ * this map:
+ *   g_atom2rec[g] = record index j if global atom g is electrode record j,
+ *                   or -1 otherwise.
+ *   g_rec2atom[j] = global atom index of electrode record j.
+ * The map is built once (from itpgcd.bin) and is identical on every rank.
+ */
+static GMX_GCD_THREAD_LOCAL int *g_atom2rec  = NULL;
+static GMX_GCD_THREAD_LOCAL int *g_rec2atom  = NULL;
+static GMX_GCD_THREAD_LOCAL int  g_gcd_nrec  = 0;
+static GMX_GCD_THREAD_LOCAL int  g_gcd_nall  = 0;
+
+void gcd_build_atom_map(const int *userElectrodeID, int nrec, int nallatoms)
+{
+	int i;
+	if (g_atom2rec == NULL)
+	{
+		snew(g_atom2rec, nallatoms);
+	}
+	if (g_rec2atom == NULL)
+	{
+		snew(g_rec2atom, nrec);
+	}
+	for (i = 0; i < nallatoms; i++)
+	{
+		g_atom2rec[i] = -1;
+	}
+	for (i = 0; i < nrec; i++)
+	{
+		g_rec2atom[i]   = userElectrodeID[i];
+		g_atom2rec[userElectrodeID[i]] = i;
+	}
+	g_gcd_nrec = nrec;
+	g_gcd_nall = nallatoms;
+}
+
+int gcd_is_electrode_atom(int g)
+{
+	return (g >= 0 && g < g_gcd_nall && g_atom2rec != NULL && g_atom2rec[g] >= 0);
+}
+
+int gcd_record_of_atom(int g)
+{
+	return (g >= 0 && g < g_gcd_nall && g_atom2rec != NULL) ? g_atom2rec[g] : -1;
+}
+
+int gcd_atom_of_record(int j)
+{
+	return (j >= 0 && j < g_gcd_nrec && g_rec2atom != NULL) ? g_rec2atom[j] : -1;
+}
+
+
+/*
  * gcd_cpm.c - constant-potential method (CPM) for electrochemical electrodes.
  *
  * The electrode atoms are the first NUserSelectGrid global atom indices.
@@ -320,12 +377,18 @@ void getPhiOfElectrode(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, pme_atomc
 	/* Real-space part PotReal:
 	 * sum the short-range kernel
 	 *   ONE_4PI_EPS0/eps_r * q_i * ( erfc(alpha*r)/r - erfc(eta*r)/r )
-	 * over all bulk atoms i (indices >= NUserSelectGrid) for every electrode
-	 * site j. Minimum-image distances are used. Nj counts the neighbours
-	 * within rlist and is kept for diagnostics only.
+	 * over all bulk atoms i for every electrode site j. Minimum-image
+	 * distances are used. Nj counts the neighbours within rlist and is kept
+	 * for diagnostics only.
+	 * [parallel] Electrode atoms are identified through gcd_is_electrode_atom()
+	 * because the electrode-record index is not the atom index.
 	 */
-	for (i = NUserSelectGrid; i < natoms; i++)
+	for (i = 0; i < natoms; i++)
 	{
+		if (gcd_is_electrode_atom(i))
+		{
+			continue;
+		}
 		qn = atc->q[i];
 		xnX = atc->x[i][XX];
 		xnY = atc->x[i][YY];
@@ -482,7 +545,7 @@ void getPhiOfElectrodeDD(gmx_pme_t pme, real *fullgrid,
 	for (i = 0; i < homenr; i++)
 	{
 		g = gatindex[i];
-		if (g < NUserSelectGrid)
+		if (gcd_is_electrode_atom(g))
 		{
 			continue;
 		}
@@ -590,7 +653,7 @@ void force_callzDD(gmx_pme_t pme, rvec *xpp, rvec *fpp, real *qpp, int homenr, i
 	for (i = 0; i < homenr; i++)
 	{
 		g = gatindex[i];
-		if (g < NUserSelectGrid)
+		if (gcd_is_electrode_atom(g))
 		{
 			continue;
 		}
@@ -868,8 +931,12 @@ void force_callz(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, real rcutoff, m
 		bFirst = 0;
 	}
 
-	for (i = NUserSelectGrid; i < natoms; i++)
+	for (i = 0; i < natoms; i++)
 	{
+			if (gcd_is_electrode_atom(i))
+			{
+				continue;
+			}
 			qn = atc->q[i];
 			xnX = atc->x[i][XX];
 			xnY = atc->x[i][YY];
@@ -880,7 +947,8 @@ void force_callz(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, real rcutoff, m
 				//printf("the previous force on %d atom is x=%f\t y=%f\t z=%f\n",i,atc->f[i][XX], atc->f[i][YY], atc->f[i][ZZ]);
 				for (j = 0; j < NUserSelectGrid; j++)
 				{
-					qelectrode = chargeA[j];
+					/* [parallel] record j's charge lives on atom gcd_atom_of_record(j). */
+					qelectrode = chargeA[gcd_atom_of_record(j)];
 					deltaX = xnX - UserSelectPosition[3 * j];
 					if (fabsf(deltaX) > (boxX / 2))
 					{

@@ -1,6 +1,13 @@
 
 extern int pbc_int(int i,int N);
 
+/* [parallel] Electrode-record <-> global-atom index mapping (from itpgcd.bin
+ * UserElectrodeID). The two are not necessarily equal. */
+extern void gcd_build_atom_map(const int *userElectrodeID, int nrec, int nallatoms);
+extern int  gcd_is_electrode_atom(int g);
+extern int  gcd_record_of_atom(int g);
+extern int  gcd_atom_of_record(int j);
+
 extern real *** CreateCubic_pme(int rows,int cols,int lays);
 
 
