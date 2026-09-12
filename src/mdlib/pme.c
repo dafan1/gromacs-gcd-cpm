@@ -4220,6 +4220,9 @@ int gmx_pme_do(gmx_pme_t pme,
 	 * static GMX_GCD_THREAD_LOCAL real *fullgrid;
 	 */
 	static GMX_GCD_THREAD_LOCAL real *Qglob;
+	/* [parallel][debug] timing of the CPM sub-steps (seconds, per rank). */
+	static GMX_GCD_THREAD_LOCAL double gcd_t_pot = 0.0, gcd_t_matvec = 0.0, gcd_t_force = 0.0;
+	static GMX_GCD_THREAD_LOCAL long   gcd_t_count = 0;
 	int  		idx, index, ElectrodeIDtempi, ElectrodeIDtempj;
     int         gcdtrashint[99];
     real        gcdtrashreal;
@@ -5194,11 +5197,15 @@ int gmx_pme_do(gmx_pme_t pme,
 			start3[XX] = pme->pmegrid_start_ix;
 			start3[YY] = pme->pmegrid_start_iy;
 			start3[ZZ] = pme->pmegrid_start_iz;
+			double _gcdt0 = gmx_gettime();
 			getPhiOfElectrodeDD(pme, grid, ndata, start3, x, charge, homenr, gatindex,
 								atcForSpline, rcutoff, box, ewaldcoeff, NUserSelectGrid,
 								UserSelectPosition, UserSetCurvePot,
 								potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut, cr);
+			gcd_t_pot += gmx_gettime() - _gcdt0;
+			_gcdt0 = gmx_gettime();
 			getChargeOfElectrode(pme, NUserSelectGrid, inv_MatrixA, potElectrodeOut, externElectrodeCharge, Qglob, Phiofelectrode_cc);
+			gcd_t_matvec += gmx_gettime() - _gcdt0;
 			for (index = 0; index < homenr; index++)
 			{
 				int g   = gatindex ? gatindex[index] : index;
@@ -5216,8 +5223,12 @@ int gmx_pme_do(gmx_pme_t pme,
 			{
 				snew(Qglob, NUserSelectGrid);
 			}
+			double _gcdt0 = gmx_gettime();
 			getPhiOfElectrode(pme, grid, atc, atcForSpline, rcutoff, box, ewaldcoeff, NUserSelectGrid, UserSelectPosition, UserSetCurvePot, potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut);
+			gcd_t_pot += gmx_gettime() - _gcdt0;
+			_gcdt0 = gmx_gettime();
 			getChargeOfElectrode(pme, NUserSelectGrid, inv_MatrixA, potElectrodeOut, externElectrodeCharge, Qglob, Phiofelectrode_cc);
+			gcd_t_matvec += gmx_gettime() - _gcdt0;
 			/* [parallel] Map the record-order charges back to the atoms. */
 			for (rec = 0; rec < NUserSelectGrid; rec++)
 			{
@@ -5229,6 +5240,13 @@ int gmx_pme_do(gmx_pme_t pme,
 			}
 		}
         // printf("Calculating average electrode potential...\n");
+		/* [parallel][debug] CPM sub-step timing, enabled with GMX_CPM_TIMING. */
+		gcd_t_count++;
+		if (getenv("GMX_CPM_TIMING") != NULL && MASTER(cr) && (gcd_t_count % 10) == 0)
+		{
+			fprintf(stderr, "[CPM timing] n=%ld pot=%.4f matvec=%.4f force=%.4f\n",
+					gcd_t_count, gcd_t_pot, gcd_t_matvec, gcd_t_force);
+		}
 
 
         index_potential++;
@@ -5298,11 +5316,15 @@ int gmx_pme_do(gmx_pme_t pme,
 			/* [parallel] DD path: add the electrode-bulk forces on this rank's
 			 * local home atoms, using the global electrode positions/charges. */
 			int *gatindex = DOMAINDECOMP(cr) ? cr->dd->gatindex : NULL;
+			double _gcdt0 = gmx_gettime();
 			force_callzDD(pme, x, f, charge, homenr, gatindex, rcutoff, box, ewaldcoeff, NUserSelectGrid, UserSelectPosition, Qglob);
+			gcd_t_force += gmx_gettime() - _gcdt0;
 		}
 		else
 		{
+			double _gcdt0 = gmx_gettime();
 			force_callz(pme, grid, atc, rcutoff, box, ewaldcoeff, NUserSelectGrid, UserSelectPosition, UserSetCurvePot, potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut, chargeA);
+			gcd_t_force += gmx_gettime() - _gcdt0;
 		}
 
 		ncount++;
