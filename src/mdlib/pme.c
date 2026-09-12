@@ -4293,9 +4293,13 @@ int gmx_pme_do(gmx_pme_t pme,
         indexPos = CreateVector2Int(NUserSelectGrid);
         indexNeg = CreateVector2Int(NUserSelectGrid);
 
-		printf("===================== GCD Parameters: ======================\n");
-        printf(" CycleStartPosition=%f\n CycleEndPosition=%f\n CPMVoltageMode=%d\n",CycleStartPosition,CycleEndPosition,CPMVoltageMode);
-		printf(" NAllAtoms=%d\n rcutoff=%f\n freqCal=%d\n freqOut=%d\n NUserSelectGrid=%d\n boundary_low1=%f\n boundary_top1=%f\n boundary_low2=%f\n boundary_top2=%f\n",NAllAtoms,rcutoff,freqCal,freqOut,NUserSelectGrid,boundary[0],boundary[1],boundary2[0],boundary2[1]);
+		/* [parallel] startup diagnostics: master rank only. */
+		if (MASTER(cr))
+		{
+			printf("===================== GCD Parameters: ======================\n");
+			printf(" CycleStartPosition=%f\n CycleEndPosition=%f\n CPMVoltageMode=%d\n",CycleStartPosition,CycleEndPosition,CPMVoltageMode);
+			printf(" NAllAtoms=%d\n rcutoff=%f\n freqCal=%d\n freqOut=%d\n NUserSelectGrid=%d\n boundary_low1=%f\n boundary_top1=%f\n boundary_low2=%f\n boundary_top2=%f\n",NAllAtoms,rcutoff,freqCal,freqOut,NUserSelectGrid,boundary[0],boundary[1],boundary2[0],boundary2[1]);
+		}
 		
         
         idxPos = 0;
@@ -4337,7 +4341,10 @@ int gmx_pme_do(gmx_pme_t pme,
 		fclose(GCDparameters);
 		UserElectrodeID[NUserSelectGrid]=NUserSelectGrid;
 		UserElectrodeID[NUserSelectGrid+1]=NUserSelectGrid+1;
-		printf("===============================================================\n");
+		if (MASTER(cr))
+		{
+			printf("===============================================================\n");
+		}
 		
 		if((getMatrixA = fopen("inv_MatrixA_cc.bin","rb")) == NULL)
 		{
@@ -4397,7 +4404,10 @@ int gmx_pme_do(gmx_pme_t pme,
 
 
 		fclose(getMatrixA);
-		printf("=============== Loading inv_MatrixA_cc.bin, done! ===============\n");
+		if (MASTER(cr))
+		{
+			printf("=============== Loading inv_MatrixA_cc.bin, done! ===============\n");
+		}
 		
 		/*  for calculating Potential on the electrode when reruning */
 		if((getMatrixA = fopen("MatrixA.bin","rb")) == NULL)
@@ -4418,7 +4428,10 @@ int gmx_pme_do(gmx_pme_t pme,
 			}		
 		}
 		fclose(getMatrixA);
-		printf("================= Loading Matrix.bin, done! =================\n");
+		if (MASTER(cr))
+		{
+			printf("================= Loading Matrix.bin, done! =================\n");
+		}
 
         // printf("=============== GCD Parameters Initialization Done! ===============\n");
 		/* initialize potSum */
@@ -5211,10 +5224,15 @@ int gmx_pme_do(gmx_pme_t pme,
 			 * electrode potentials; the averages are written out every
 			 * freqOut accumulations.
 			 */
-			/* [parallel] DD: average the full gathered grid, otherwise the
-			 * local grid (single rank). */
+			/* [parallel] DD: gather the current grid and average it, otherwise
+			 * use the local grid (single rank). */
 			if (pme->nnodes > 1)
 			{
+				if (fullgrid == NULL)
+				{
+					snew(fullgrid, pme->nkx * pme->nky * pme->nkz);
+				}
+				gcd_gather_full_grid(pme, grid, fullgrid, cr);
 				getPhiOfBulkDD(pme, fullgrid, box, boundary, &potBulkOut);
 			}
 			else

@@ -525,6 +525,12 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			{
 				gmx_fatal(FARGS, "GCD/CPM does not support separate PME nodes (-npme > 0); please run with -npme 0.");
 			}
+			/* [parallel] Particle decomposition is not supported: the GCD/CPM
+			 * code relies on domain decomposition (or a single rank). */
+			if (PAR(cr) && !DOMAINDECOMP(cr))
+			{
+				gmx_fatal(FARGS, "GCD/CPM does not support particle decomposition; use domain decomposition (-ntmpi) or a single rank.");
+			}
 			ElectrodeQ = calloc(NelectrodeAtom, sizeof(real));
 			ElectrodeQ_avg = calloc(NelectrodeAtom, sizeof(real));
 			bFirst = 0;
