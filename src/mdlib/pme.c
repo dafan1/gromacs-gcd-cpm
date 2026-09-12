@@ -5246,11 +5246,16 @@ int gmx_pme_do(gmx_pme_t pme,
 	 */
 	if(bOutputPot)	
 	{
-		BulkPotOut = fopen(debug_BulkPot,"a");
-		fprintf(BulkPotOut,"\n");
-		// fprintf(BulkPotOut,"%.6f\t%.6f\t%.6f  \n",potUnit*externBulkPot/freqOut,externAvePosPot/freqOut,externAveNegPot/freqOut);
-        fprintf(BulkPotOut,"%.6f\t%.6f\t%.6f\t%.6f\t%.6f  \n",potUnit*externBulkPot/freqOut,externAvePosPot/freqOut,externAveNegPot/freqOut,PosUserSetOutputAve/freqOut,NegUserSetOutputAve/freqOut);
-		fclose(BulkPotOut);
+		/* [parallel] Only the master rank writes the output file; the
+		 * accumulators are reset on every rank. */
+		if (MASTER(cr))
+		{
+			BulkPotOut = fopen(debug_BulkPot,"a");
+			fprintf(BulkPotOut,"\n");
+			// fprintf(BulkPotOut,"%.6f\t%.6f\t%.6f  \n",potUnit*externBulkPot/freqOut,externAvePosPot/freqOut,externAveNegPot/freqOut);
+			fprintf(BulkPotOut,"%.6f\t%.6f\t%.6f\t%.6f\t%.6f  \n",potUnit*externBulkPot/freqOut,externAvePosPot/freqOut,externAveNegPot/freqOut,PosUserSetOutputAve/freqOut,NegUserSetOutputAve/freqOut);
+			fclose(BulkPotOut);
+		}
 		externBulkPot = 0.0;
 		externAvePosPot = 0.0;
 		externAveNegPot = 0.0;

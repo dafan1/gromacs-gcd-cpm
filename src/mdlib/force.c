@@ -514,7 +514,17 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
             fread(&CalcQfreq,sizeof(int),1,GCDparameters);
             fread(&OutQfreq,sizeof(int),1,GCDparameters);
             fclose(GCDparameters);
-			printf("P = %f, Q = %f ,NelectrodeAtom = %d, OuterAtom = %d, InnerAtom = %d, CalcQfreq = %d, OutQfreq = %d \n", tmpgcd,GCDQ,NelectrodeAtom, NelectrodeAtomOuter, NelectrodeAtomInner, CalcQfreq, OutQfreq);
+			if (MASTER(cr))
+			{
+				printf("P = %f, Q = %f ,NelectrodeAtom = %d, OuterAtom = %d, InnerAtom = %d, CalcQfreq = %d, OutQfreq = %d \n", tmpgcd,GCDQ,NelectrodeAtom, NelectrodeAtomOuter, NelectrodeAtomInner, CalcQfreq, OutQfreq);
+			}
+			/* [parallel] GCD/CPM requires all ranks to do PP+PME: the
+			 * electrode-charge reductions use the PP communicator, so
+			 * separate PME-only nodes are not supported. */
+			if (cr->npmenodes > 0)
+			{
+				gmx_fatal(FARGS, "GCD/CPM does not support separate PME nodes (-npme > 0); please run with -npme 0.");
+			}
 			ElectrodeQ = calloc(NelectrodeAtom, sizeof(real));
 			ElectrodeQ_avg = calloc(NelectrodeAtom, sizeof(real));
 			bFirst = 0;
@@ -738,13 +748,22 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			Qlow   = 0.0;
 			Qupper1= 0.0;
 			Qlow1  = 0.0;
-			// output the time-averaged charge of every electrode site in one line
+			/* [parallel] Only the master rank writes the per-electrode charges,
+			 * otherwise every rank would print the same line. */
+			if (MASTER(cr))
+			{
+				// output the time-averaged charge of every electrode site in one line
+				for(index=0;index<NelectrodeAtom;index++)
+				{
+					printf("%f\t",ElectrodeQ_avg[index]/OutQfreq);
+				}
+				printf("\n");
+			}
+			/* Reset the accumulator on every rank. */
 			for(index=0;index<NelectrodeAtom;index++)
 			{
-				printf("%f\t",ElectrodeQ_avg[index]/OutQfreq);
 				ElectrodeQ_avg[index] = 0.0;
 			}
-			printf("\n");
 			bOutQ   = 0;
 		}
 
