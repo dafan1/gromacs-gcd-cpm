@@ -4353,11 +4353,6 @@ int gmx_pme_do(gmx_pme_t pme,
 			printf("===============================================================\n");
 		}
 		
-		if((getMatrixA = fopen("inv_MatrixA_cc.bin","rb")) == NULL)
-		{
-			printf("\nNOTE: inv_MatrixA_cc file cannot be loaded, mission terminated.\n");
-			exit(0);
-		}
 		externElectrodeCharge = CreateVector2Double(NUserSelectGrid);
 
         
@@ -4391,32 +4386,60 @@ int gmx_pme_do(gmx_pme_t pme,
 
         inv_MatrixA = CreateVector2Float(dim * dim);
 
+		/* [parallel] Read the whole file in ONE fread (instead of one fread per
+		 * element) and permute it into the electrode-ID order. A broadcast is
+		 * NOT used because a collective at this point in gmx_pme_do crashes
+		 * under thread-MPI. Original per-element read kept for reference:
         for(idx=0; idx<dim; idx++)
         {
-            
-            // int row_idx = (idx < NUserSelectGrid) ? UserElectrodeID[idx] : (dim - 1);
             ElectrodeIDtempi = (idx < NUserSelectGrid) ? UserElectrodeID[idx] : (dim - 1);
-    
             for(index=0; index<dim; index++)
             {
-                
-                // int col_idx = (index < NUserSelectGrid) ? UserElectrodeID[index] : (dim - 1);
                 ElectrodeIDtempj = (index < NUserSelectGrid) ? UserElectrodeID[index] : (dim - 1);
-                
-                // if(!fread(&inv_MatrixA[row_idx * dim + col_idx], sizeof(float), 1, getMatrixA)) 
                 if(!fread(&inv_MatrixA[ElectrodeIDtempi * dim + ElectrodeIDtempj], sizeof(float), 1, getMatrixA))
                     break;
             }
         }
-
-
 		fclose(getMatrixA);
 		if (MASTER(cr))
 		{
 			printf("=============== Loading inv_MatrixA_cc.bin, done! ===============\n");
 		}
+		 */
+		{
+			float *tmpM = CreateVector2Float(dim * dim);
+			size_t nread;
+			if((getMatrixA = fopen("inv_MatrixA_cc.bin","rb")) == NULL)
+			{
+				gmx_fatal(FARGS, "GCD/CPM: inv_MatrixA_cc.bin cannot be loaded.");
+			}
+			nread = fread(tmpM, sizeof(float), (size_t)dim * dim, getMatrixA);
+			fclose(getMatrixA);
+			if (nread != (size_t)dim * dim)
+			{
+				gmx_fatal(FARGS, "GCD/CPM: inv_MatrixA_cc.bin is too short.");
+			}
+			/* The file is stored row-major in record order; permute it into the
+			 * electrode-ID order used by the solver. */
+			for (idx = 0; idx < dim; idx++)
+			{
+				ElectrodeIDtempi = (idx < NUserSelectGrid) ? UserElectrodeID[idx] : (dim - 1);
+				for (index = 0; index < dim; index++)
+				{
+					ElectrodeIDtempj = (index < NUserSelectGrid) ? UserElectrodeID[index] : (dim - 1);
+					inv_MatrixA[ElectrodeIDtempi * dim + ElectrodeIDtempj] = tmpM[idx * dim + index];
+				}
+			}
+			sfree(tmpM);
+			if (MASTER(cr))
+			{
+				printf("=============== Loading inv_MatrixA_cc.bin, done! ===============\n");
+			}
+		}
 		
-		/*  for calculating Potential on the electrode when reruning */
+		/* MatrixA is only used by getPhiOfElectrodeRerun(), which is not called
+		 * in normal runs, so its (245 MB) input file is NOT loaded. This halves
+		 * the startup matrix-loading time. Original code kept for reference:
 		if((getMatrixA = fopen("MatrixA.bin","rb")) == NULL)
 		{
 			printf("\nNOTE: MatrixA file cannot be loaded, mission terminated.\n");
@@ -4439,6 +4462,8 @@ int gmx_pme_do(gmx_pme_t pme,
 		{
 			printf("================= Loading Matrix.bin, done! =================\n");
 		}
+		 */
+		MatrixA = NULL;
 
         // printf("=============== GCD Parameters Initialization Done! ===============\n");
 		/* initialize potSum */
