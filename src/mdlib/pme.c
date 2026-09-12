@@ -4462,7 +4462,56 @@ int gmx_pme_do(gmx_pme_t pme,
         NegUserSetOutput = 0.0;
         PosUserSetOutputAve = 0.0;
         NegUserSetOutputAve = 0.0;
-		
+
+		/* ------------------------------------------------------------------
+		 * [parallel] Sanity checks on the algorithm assumptions.
+		 *
+		 * The constant-potential method assumes that:
+		 *   - the electrode sites are the first NUserSelectGrid global atoms,
+		 *   - UserSelectPosition holds their coordinates.
+		 * If this does not hold the simulation would silently produce wrong
+		 * results, so abort with a clear message instead.
+		 *
+		 * Each rank only checks its own local atoms (no collective is used
+		 * here, since a collective at this point in gmx_pme_do is unsafe).
+		 * ------------------------------------------------------------------
+		 */
+		{
+			int    l, g;
+			int   *gatindex = DOMAINDECOMP(cr) ? cr->dd->gatindex : NULL;
+
+			if (NUserSelectGrid > NAllAtoms)
+			{
+				gmx_fatal(FARGS, "GCD/CPM: NUserSelectGrid (%d) exceeds the total number of atoms NAllAtoms (%d).",
+						  NUserSelectGrid, NAllAtoms);
+			}
+			for (l = 0; l < homenr; l++)
+			{
+				g = gatindex ? gatindex[l] : l;
+				if (g < NUserSelectGrid)
+				{
+					/* Minimum-image difference, so a periodic wrap of the
+					 * stored coordinates is not flagged as a mismatch. */
+					double dx = fabs((double)x[l][XX] - (double)UserSelectPosition[3 * g    ]);
+					double dy = fabs((double)x[l][YY] - (double)UserSelectPosition[3 * g + 1]);
+					double dz = fabs((double)x[l][ZZ] - (double)UserSelectPosition[3 * g + 2]);
+					double dev;
+					if (dx > box[XX][XX] / 2) dx = box[XX][XX] - dx;
+					if (dy > box[YY][YY] / 2) dy = box[YY][YY] - dy;
+					if (dz > box[ZZ][ZZ] / 2) dz = box[ZZ][ZZ] - dz;
+					dev = dx + dy + dz;
+					if (dev > 1e-3)
+					{
+						gmx_fatal(FARGS,
+								  "GCD/CPM: electrode-site assumption violated. Global atom %d is an electrode site but its coordinates (%g, %g, %g) do not match UserSelectPosition (%g, %g, %g). The electrode sites must be the first NUserSelectGrid global atoms and UserSelectPosition must equal their positions.",
+								  g,
+								  (double)x[l][XX], (double)x[l][YY], (double)x[l][ZZ],
+								  (double)UserSelectPosition[3 * g], (double)UserSelectPosition[3 * g + 1], (double)UserSelectPosition[3 * g + 2]);
+					}
+				}
+			}
+		}
+
 		bFirst     = 0;
 
         // printf("=============== GCD Parameters Initialization Done! ===============\n");
