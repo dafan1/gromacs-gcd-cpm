@@ -30,6 +30,22 @@ extern void getPot3D(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, real rcutof
 extern void getPhiOfElectrode(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, pme_atomcomm_t *atcForSpline, real rcutoff, matrix box, real ewaldcoeff, int NUserSelectGrid,
 					    real *UserSelectPosition, real *UserSetPot, real *externElectrodePot, real *externElectrodeReal, real *externElectrodeRec);						
 
+/* [parallel] Multi-rank (DD) variants: work on the local home atoms and the
+ * full gathered potential grid. */
+extern real getPhiKOfElectrodeFull(gmx_pme_t pme, real *fullgrid, pme_atomcomm_t *atc, int atomID);
+
+extern void getPhiOfElectrodeDD(gmx_pme_t pme, real *fullgrid,
+					    rvec *xpp, real *qpp, int homenr, int *gatindex,
+					    pme_atomcomm_t *atcForSpline,
+					    real rcutoff, matrix box, real ewaldcoeff, int NUserSelectGrid,
+					    real *UserSelectPosition, real *UserSetPot,
+					    real *externElectrodePot, real *externElectrodeReal, real *externElectrodeRec,
+					    t_commrec *cr);
+
+extern void force_callzDD(gmx_pme_t pme, rvec *xpp, rvec *fpp, real *qpp, int homenr, int *gatindex,
+					   real rcutoff, matrix box, real ewaldcoeff, int NUserSelectGrid,
+					   real *UserSelectPosition, real *Qglob);
+
 extern void getChargeOfElectrode(gmx_pme_t pme, int NUserSelectGrid, float  *inv_MatrixA, real *externElectrodePot, double *externElectrodeCharge, real *chargeA, real *Phiofelectrode_cc);
 
 
@@ -42,3 +58,5 @@ extern void getPhiOfElectrodeRerun(gmx_pme_t pme, int NUserSelectGrid, float *Ma
 
 
 extern void getPhiOfBulk(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, matrix box, real *boundary, double *externBulkPot);
+
+extern void getPhiOfBulkDD(gmx_pme_t pme, real *fullgrid, matrix box, real *boundary, double *externBulkPot);

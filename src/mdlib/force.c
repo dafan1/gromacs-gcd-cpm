@@ -542,9 +542,23 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			{
 				int index;
 				real ThreeDCZtemp1 = 0;
-				for(index=NelectrodeAtom;index<md->homenr;index++)
+				if (DOMAINDECOMP(cr))
 				{
-					ThreeDCZtemp1 += x[index][ZZ]*md->chargeA[index];
+					/* [parallel] sum only local bulk atoms, then reduce. */
+					int *gatindex = cr->dd->gatindex;
+					for(index=0;index<md->homenr;index++)
+					{
+						if (gatindex[index] >= NelectrodeAtom)
+							ThreeDCZtemp1 += x[index][ZZ]*md->chargeA[index];
+					}
+					gmx_sum(1, &ThreeDCZtemp1, cr);
+				}
+				else
+				{
+					for(index=NelectrodeAtom;index<md->homenr;index++)
+					{
+						ThreeDCZtemp1 += x[index][ZZ]*md->chargeA[index];
+					}
 				}
 				ElectricField = 4*M_PI*ONE_4pi_eps/(box[XX][XX]*box[YY][YY]*box[ZZ][ZZ])*ThreeDCZtemp1*ENM2DEBYE*DEBYE2ENM;;
 			}
@@ -554,10 +568,27 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			 * below builds the potential at the electrode sites from the bulk
 			 * charges only. The induced charges are recomputed and restored to
 			 * md->chargeA right after the solve.
+			 * Under DD clear only the local electrode atoms.
 			 */
-			for(index=0;index<NelectrodeAtom;index++)
+			if (DOMAINDECOMP(cr))
 			{
-				md->chargeA[index] = 0.0;
+				int *gatindex = cr->dd->gatindex;
+				int l, g;
+				for (l = 0; l < md->homenr; l++)
+				{
+					g = gatindex[l];
+					if (g < NelectrodeAtom)
+					{
+						md->chargeA[l] = 0.0;
+					}
+				}
+			}
+			else
+			{
+				for(index=0;index<NelectrodeAtom;index++)
+				{
+					md->chargeA[index] = 0.0;
+				}
 			}
 			
 			switch (fr->eeltype)
@@ -601,14 +632,48 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			}	
 			
 			/* Store the freshly solved electrode charges and accumulate them
-			 * for the running average.
+			 * for the running average. Under DD only the local electrode atoms
+			 * are available, so gather the full array across all ranks first.
 			 */
-			for(index=0;index<NelectrodeAtom;index++)
+			if (DOMAINDECOMP(cr))
 			{
-				ElectrodeQ[index] = md->chargeA[index];
-				//ElectrodeQ_avg is to mean ElectrodeQ
-				ElectrodeQ_avg[index] += ElectrodeQ[index];
-				md->chargeA[index] = 0;
+				int *gatindex = cr->dd->gatindex;
+				int l, g;
+				for (g = 0; g < NelectrodeAtom; g++)
+				{
+					ElectrodeQ[g] = 0.0;
+				}
+				for (l = 0; l < md->homenr; l++)
+				{
+					g = gatindex[l];
+					if (g < NelectrodeAtom)
+					{
+						ElectrodeQ[g] = md->chargeA[l];
+					}
+				}
+				gmx_sum(NelectrodeAtom, ElectrodeQ, cr);
+				for (g = 0; g < NelectrodeAtom; g++)
+				{
+					ElectrodeQ_avg[g] += ElectrodeQ[g];
+				}
+				for (l = 0; l < md->homenr; l++)
+				{
+					g = gatindex[l];
+					if (g < NelectrodeAtom)
+					{
+						md->chargeA[l] = 0.0;
+					}
+				}
+			}
+			else
+			{
+				for(index=0;index<NelectrodeAtom;index++)
+				{
+					ElectrodeQ[index] = md->chargeA[index];
+					//ElectrodeQ_avg is to mean ElectrodeQ
+					ElectrodeQ_avg[index] += ElectrodeQ[index];
+					md->chargeA[index] = 0;
+				}
 			}
 			bCalculatQ = 0;
 		}
@@ -684,11 +749,28 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 		}
 
 		/* Restore the electrode charges so that the force calculation below
-		 * uses the charges that were just solved.
+		 * uses the charges that were just solved. Under DD write only the
+		 * local electrode atoms.
 		 */
-		for(index=0;index<NelectrodeAtom;index++)
+		if (DOMAINDECOMP(cr))
 		{
-			md->chargeA[index] = ElectrodeQ[index];
+			int *gatindex = cr->dd->gatindex;
+			int l, g;
+			for (l = 0; l < md->homenr; l++)
+			{
+				g = gatindex[l];
+				if (g < NelectrodeAtom)
+				{
+					md->chargeA[l] = ElectrodeQ[g];
+				}
+			}
+		}
+		else
+		{
+			for(index=0;index<NelectrodeAtom;index++)
+			{
+				md->chargeA[index] = ElectrodeQ[index];
+			}
 		}
 		
 		if(ir->ewald_geometry == eewg3DC)
@@ -696,9 +778,20 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			//printf("here i am in 3dc~,start = %d, homenr = %d\n",md->start,md->homenr);
 			int index;
 			real ThreeDCZtemp = 0;
-			for(index=md->start;index<md->homenr;index++)
+			if (DOMAINDECOMP(cr))
 			{
-				ThreeDCZtemp += x[index][ZZ]*md->chargeA[index];
+				for(index=0;index<md->homenr;index++)
+				{
+					ThreeDCZtemp += x[index][ZZ]*md->chargeA[index];
+				}
+				gmx_sum(1, &ThreeDCZtemp, cr);
+			}
+			else
+			{
+				for(index=md->start;index<md->homenr;index++)
+				{
+					ThreeDCZtemp += x[index][ZZ]*md->chargeA[index];
+				}
 			}
 			//printf("previous mu_totZZ = %f, now is %f\n",mu_tot[0][ZZ],ThreeDCZtemp*ENM2DEBYE);
 			/* Update the total dipole moment used by the 3DC correction. */

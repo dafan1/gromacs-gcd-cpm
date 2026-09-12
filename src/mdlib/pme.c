@@ -4078,6 +4078,79 @@ int gmx_pmeonly(gmx_pme_t pme,
     return 0;
 }
 
+/* [parallel] Gather the complete real-space PME potential grid onto every rank.
+ * Each rank contributes the core of its local pmegrid (the region produced by
+ * the local FFT, starting at pmegrid_start_*), which tiles the global grid
+ * exactly; an all-reduce over the simulation communicator then yields the full
+ * nkx*nky*nkz grid. Needed by the GCD/CPM code, whose electrode sites may lie
+ * in any rank's grid region.
+ */
+static void gcd_gather_full_grid(gmx_pme_t pme, real *grid, real *full, t_commrec *cr)
+{
+    ivec ndata, offset, fftsize;
+    int  ix, iy, iz, idx, nkx, nky, nkz;
+
+    nkx = pme->nkx; nky = pme->nky; nkz = pme->nkz;
+    for (idx = 0; idx < nkx*nky*nkz; idx++)
+    {
+        full[idx] = 0.0;
+    }
+    gmx_parallel_3dfft_real_limits(pme->pfft_setupA, ndata, offset, fftsize);
+    for (ix = 0; ix < ndata[XX]; ix++)
+    {
+        for (iy = 0; iy < ndata[YY]; iy++)
+        {
+            for (iz = 0; iz < ndata[ZZ]; iz++)
+            {
+                full[((pme->pmegrid_start_ix + ix)*nky + (pme->pmegrid_start_iy + iy))*nkz
+                     + (pme->pmegrid_start_iz + iz)]
+                    = grid[(ix*pme->pmegrid_ny + iy)*pme->pmegrid_nz + iz];
+            }
+        }
+    }
+    gmx_sum(nkx*nky*nkz, full, cr);
+}
+
+/* [parallel] Build the electrode-site B-spline coefficients for the full grid.
+ * The global-to-local grid index maps are temporarily replaced by an identity
+ * map (local_start=0, local_range=n) and the grid strides by the full grid, so
+ * that atc->idx ends up holding global grid indices.
+ */
+static void gcd_make_full_splines(gmx_pme_t pme, pme_atomcomm_t *atc, rvec *x, real *q, real *fftgrid)
+{
+    int  *nnx, *nny, *nnz, *sav_nnx, *sav_nny, *sav_nnz;
+    real *fshx, *fshy, *fshz, *sav_fshx, *sav_fshy, *sav_fshz;
+    int   sav_pnx, sav_pny, sav_pnz, sav_sx, sav_sy, sav_sz, sav_nth;
+
+    sav_nnx = pme->nnx; sav_nny = pme->nny; sav_nnz = pme->nnz;
+    sav_fshx = pme->fshx; sav_fshy = pme->fshy; sav_fshz = pme->fshz;
+    sav_pnx = pme->pmegrid_nx; sav_pny = pme->pmegrid_ny; sav_pnz = pme->pmegrid_nz;
+    sav_sx = pme->pmegrid_start_ix; sav_sy = pme->pmegrid_start_iy; sav_sz = pme->pmegrid_start_iz;
+    sav_nth = pme->nthread;
+
+    make_gridindex5_to_localindex(pme->nkx, 0, pme->nkx, &nnx, &fshx);
+    make_gridindex5_to_localindex(pme->nky, 0, pme->nky, &nny, &fshy);
+    make_gridindex5_to_localindex(pme->nkz, 0, pme->nkz, &nnz, &fshz);
+    pme->nnx = nnx; pme->nny = nny; pme->nnz = nnz;
+    pme->fshx = fshx; pme->fshy = fshy; pme->fshz = fshz;
+    pme->pmegrid_nx = pme->nkx; pme->pmegrid_ny = pme->nky; pme->pmegrid_nz = pme->nkz;
+    pme->pmegrid_start_ix = 0; pme->pmegrid_start_iy = 0; pme->pmegrid_start_iz = 0;
+    pme->nthread = 1;
+
+    atc->x = x;
+    atc->q = q;
+    spread_on_grid(pme, atc, NULL, 1, 0, fftgrid);
+
+    pme->nnx = sav_nnx; pme->nny = sav_nny; pme->nnz = sav_nnz;
+    pme->fshx = sav_fshx; pme->fshy = sav_fshy; pme->fshz = sav_fshz;
+    pme->pmegrid_nx = sav_pnx; pme->pmegrid_ny = sav_pny; pme->pmegrid_nz = sav_pnz;
+    pme->pmegrid_start_ix = sav_sx; pme->pmegrid_start_iy = sav_sy; pme->pmegrid_start_iz = sav_sz;
+    pme->nthread = sav_nth;
+
+    sfree(nnx); sfree(nny); sfree(nnz);
+    sfree(fshx); sfree(fshy); sfree(fshz);
+}
+
 int gmx_pme_do(gmx_pme_t pme,
                int start,       int homenr,
                rvec x[],        rvec f[],
@@ -4136,6 +4209,13 @@ int gmx_pme_do(gmx_pme_t pme,
 	static GMX_GCD_THREAD_LOCAL float *inv_MatrixA, *MatrixA;
 	static GMX_GCD_THREAD_LOCAL real *boundary, *boundary2;
 	static GMX_GCD_THREAD_LOCAL real rcutoff;
+	/* [parallel] DD working buffers: global electrode positions, the gathered
+	 * full potential grid, and the global induced electrode charges (kept
+	 * separate from the local charge array). */
+	static GMX_GCD_THREAD_LOCAL rvec *elecX;
+	static GMX_GCD_THREAD_LOCAL real *elecQ;
+	static GMX_GCD_THREAD_LOCAL real *fullgrid;
+	static GMX_GCD_THREAD_LOCAL real *Qglob;
 	int  		idx, index, ElectrodeIDtempi, ElectrodeIDtempj;
     int         gcdtrashint[99];
     real        gcdtrashreal;
@@ -4702,9 +4782,17 @@ int gmx_pme_do(gmx_pme_t pme,
 		 * spread_on_grid() builds their B-spline coefficients. The charges are
 		 * reset to zero right after the splines have been computed.
 		 */
-		for(index=0;index<NUserSelectGrid;index++)
+		if (pme->nnodes == 1)
 		{
-			chargeA[index] = 0.1;
+			/* Single rank: atoms 0..NUserSelectGrid-1 are the electrode sites,
+			 * so temporarily give them a small charge for the spline build
+			 * (reset to zero below). Under DD the local atoms 0..N-1 are not
+			 * the electrode sites, so this must be skipped.
+			 */
+			for(index=0;index<NUserSelectGrid;index++)
+			{
+				chargeA[index] = 0.1;
+			}
 		}
 		/* B-spline data of the electrode sites.
 		 * [parallel] thread-local per-rank (original: static pme_atomcomm_t *atcForSpline;)
@@ -4723,13 +4811,39 @@ int gmx_pme_do(gmx_pme_t pme,
 				snew(atcForSpline->spline, atcForSpline->nthread);
 			}
 			pme_realloc_atomcomm_things(atcForSpline);
-			atcForSpline->x         = x;
-			atcForSpline->q         = charge;		
-			int tempNthread;
-			tempNthread  = pme->nthread;
-			pme->nthread = 1;
-			spread_on_grid(pme, atcForSpline, NULL, 1, 0, fftgrid);
-			pme->nthread = tempNthread;			
+			if (pme->nnodes > 1)
+			{
+				/* [parallel] DD: build the electrode splines from the global
+				 * electrode positions using a full-grid identity index map, so
+				 * they can be used with the gathered full potential grid.
+				 */
+				int ii;
+				if (elecX == NULL)
+				{
+					snew(elecX, NUserSelectGrid);
+					snew(elecQ, NUserSelectGrid);
+				}
+				for (ii = 0; ii < NUserSelectGrid; ii++)
+				{
+					elecX[ii][XX] = UserSelectPosition[3 * ii];
+					elecX[ii][YY] = UserSelectPosition[3 * ii + 1];
+					elecX[ii][ZZ] = UserSelectPosition[3 * ii + 2];
+					/* Non-zero dummy charge: make_bsplines() only builds the
+					 * B-spline for atoms with charge != 0. */
+					elecQ[ii] = 0.1;
+				}
+				gcd_make_full_splines(pme, atcForSpline, elecX, elecQ, fftgrid);
+			}
+			else
+			{
+				atcForSpline->x         = x;
+				atcForSpline->q         = charge;		
+				int tempNthread;
+				tempNthread  = pme->nthread;
+				pme->nthread = 1;
+				spread_on_grid(pme, atcForSpline, NULL, 1, 0, fftgrid);
+				pme->nthread = tempNthread;			
+			}
 			
 			bFirst1 = 0;
 		}
@@ -4745,9 +4859,12 @@ int gmx_pme_do(gmx_pme_t pme,
 				printf("ind[%d]=%d,xtpr[%d][0]=%f,theta[0][%d*order+0]=%f\n",index,ii,ii,atc->fractx[ii][0],ii,spline->theta[0][ii*4+0]);
 			}
 		}
-		for(index=0;index<NUserSelectGrid;index++)
+		if (pme->nnodes == 1)
 		{
-			chargeA[index] = 0.0;
+			for(index=0;index<NUserSelectGrid;index++)
+			{
+				chargeA[index] = 0.0;
+			}
 		}
 
         
@@ -4972,10 +5089,42 @@ int gmx_pme_do(gmx_pme_t pme,
         // printf("Calculating electrode potential and charge...\n");
 		// getPhiOfElectrode(pme, grid, atc, atcForSpline, rcutoff, box, ewaldcoeff, NUserSelectGrid, UserSelectPosition, UserSetPot, potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut);
 
-        getPhiOfElectrode(pme, grid, atc, atcForSpline, rcutoff, box, ewaldcoeff, NUserSelectGrid, UserSelectPosition, UserSetCurvePot, potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut);
-
-        // printf("Calculating electrode charge...\n");
-		getChargeOfElectrode(pme, NUserSelectGrid, inv_MatrixA, potElectrodeOut, externElectrodeCharge, chargeA,Phiofelectrode_cc);
+		if (pme->nnodes > 1)
+		{
+			/* [parallel] DD path: gather the full potential grid, compute the
+			 * electrode potentials from the local home atoms plus the full
+			 * grid, solve the global induced charges, and write them into the
+			 * local charge array for the local electrode atoms only.
+			 */
+			int *gatindex = DOMAINDECOMP(cr) ? cr->dd->gatindex : NULL;
+			if (fullgrid == NULL)
+			{
+				snew(fullgrid, pme->nkx * pme->nky * pme->nkz);
+			}
+			if (Qglob == NULL)
+			{
+				snew(Qglob, NUserSelectGrid);
+			}
+			gcd_gather_full_grid(pme, grid, fullgrid, cr);
+			getPhiOfElectrodeDD(pme, fullgrid, x, charge, homenr, gatindex,
+								atcForSpline, rcutoff, box, ewaldcoeff, NUserSelectGrid,
+								UserSelectPosition, UserSetCurvePot,
+								potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut, cr);
+			getChargeOfElectrode(pme, NUserSelectGrid, inv_MatrixA, potElectrodeOut, externElectrodeCharge, Qglob, Phiofelectrode_cc);
+			for (index = 0; index < homenr; index++)
+			{
+				int g = gatindex ? gatindex[index] : index;
+				if (g < NUserSelectGrid)
+				{
+					charge[index] = Qglob[g];
+				}
+			}
+		}
+		else
+		{
+			getPhiOfElectrode(pme, grid, atc, atcForSpline, rcutoff, box, ewaldcoeff, NUserSelectGrid, UserSelectPosition, UserSetCurvePot, potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut);
+			getChargeOfElectrode(pme, NUserSelectGrid, inv_MatrixA, potElectrodeOut, externElectrodeCharge, chargeA, Phiofelectrode_cc);
+		}
         // printf("Calculating average electrode potential...\n");
 
 
@@ -5041,7 +5190,17 @@ int gmx_pme_do(gmx_pme_t pme,
 		 * the base potential UserSetPot instead of the running waveform.
 		 */
 		// force_callz(pme, grid, atc, rcutoff, box, ewaldcoeff, NUserSelectGrid, UserSelectPosition, UserSetPot, potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut, chargeA);
-        force_callz(pme, grid, atc, rcutoff, box, ewaldcoeff, NUserSelectGrid, UserSelectPosition, UserSetCurvePot, potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut, chargeA);
+		if (pme->nnodes > 1)
+		{
+			/* [parallel] DD path: add the electrode-bulk forces on this rank's
+			 * local home atoms, using the global electrode positions/charges. */
+			int *gatindex = DOMAINDECOMP(cr) ? cr->dd->gatindex : NULL;
+			force_callzDD(pme, x, f, charge, homenr, gatindex, rcutoff, box, ewaldcoeff, NUserSelectGrid, UserSelectPosition, Qglob);
+		}
+		else
+		{
+			force_callz(pme, grid, atc, rcutoff, box, ewaldcoeff, NUserSelectGrid, UserSelectPosition, UserSetCurvePot, potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut, chargeA);
+		}
 
 		ncount++;
 		
@@ -5052,7 +5211,16 @@ int gmx_pme_do(gmx_pme_t pme,
 			 * electrode potentials; the averages are written out every
 			 * freqOut accumulations.
 			 */
-			getPhiOfBulk(pme, grid, atc, box, boundary, &potBulkOut);
+			/* [parallel] DD: average the full gathered grid, otherwise the
+			 * local grid (single rank). */
+			if (pme->nnodes > 1)
+			{
+				getPhiOfBulkDD(pme, fullgrid, box, boundary, &potBulkOut);
+			}
+			else
+			{
+				getPhiOfBulk(pme, grid, atc, box, boundary, &potBulkOut);
+			}
 			externBulkPot += potBulkOut;
 			// for constant current
 			externAvePosPot += Phiofelectrode_cc[0];

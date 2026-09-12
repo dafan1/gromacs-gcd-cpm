@@ -175,6 +175,65 @@ real getPhiKOfElectrode(gmx_pme_t pme, real *grid,
 	return pot;
 }
 
+/* getPhiKOfElectrodeFull
+ * [parallel] Variant of getPhiKOfElectrode for the case where the complete
+ * potential grid has been gathered onto every rank (see pme.c). The electrode
+ * site indices in atc->idx are global grid indices (built with an identity
+ * global-to-local mapping), so the stencil is wrapped periodically over the
+ * full nkx x nky x nkz grid.
+ */
+real getPhiKOfElectrodeFull(gmx_pme_t pme, real *fullgrid,
+							pme_atomcomm_t *atc, int atomID)
+{
+	splinedata_t *spline;
+	int n, ithx, ithy, ithz, i0, j0, k0, ix, iy, iz;
+	int *idxptr;
+	real pot, tx, ty, gval;
+	real *thx, *thy, *thz;
+	int norder, order;
+	int nkx, nky, nkz;
+
+	spline = &atc->spline[0];
+	order  = pme->pme_order;
+	nkx    = pme->nkx;
+	nky    = pme->nky;
+	nkz    = pme->nkz;
+
+	n      = atomID;
+	idxptr = atc->idx[n];
+	norder = n * order;
+
+	i0 = idxptr[XX];
+	j0 = idxptr[YY];
+	k0 = idxptr[ZZ];
+
+	thx = spline->theta[XX] + norder;
+	thy = spline->theta[YY] + norder;
+	thz = spline->theta[ZZ] + norder;
+
+	pot = 0;
+	for (ithx = 0; (ithx < order); ithx++)
+	{
+		ix = (i0 + ithx) % nkx;
+		tx = thx[ithx];
+
+		for (ithy = 0; (ithy < order); ithy++)
+		{
+			iy = (j0 + ithy) % nky;
+			ty = thy[ithy];
+
+			for (ithz = 0; (ithz < order); ithz++)
+			{
+				iz   = (k0 + ithz) % nkz;
+				gval = fullgrid[(ix * nky + iy) * nkz + iz];
+				pot += tx * ty * thz[ithz] * gval;
+			}
+		}
+	}
+
+	return pot;
+}
+
 /* getPhiOfElectrode
  * Compute the electrostatic potential at every electrode site and convert it
  * into the "external" driving potential used by getChargeOfElectrode().
@@ -368,6 +427,226 @@ void getPhiOfElectrode(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, pme_atomc
 			// printf("x=%f, y=%f, z=%f, potreal=%f, potrec=%f, pot3dc=%f, ElectrodePot=%f\n", UserSelectPosition[3 * i], UserSelectPosition[3 * i + 1], UserSelectPosition[3 * i + 2], PotReal[i], PotRec[i], Pot3dc[i], externElectrodePot[i]);
 
 		// }
+	}
+}
+
+/* getPhiOfElectrodeDD
+ * [parallel] Multi-rank (domain-decomposed) variant of getPhiOfElectrode.
+ *
+ * The real-space part PotReal is summed only over this rank's home bulk atoms
+ * (the ones with global index >= NUserSelectGrid) and then reduced over all
+ * ranks with gmx_sum. The reciprocal part PotRec is interpolated from the full
+ * potential grid gathered by pme.c, using electrode-site splines that were
+ * built with a global (identity) grid index map. The final assembly is
+ * identical to getPhiOfElectrode.
+ *
+ * xpp/qpp : this rank's home coordinates/charges (index 0..homenr-1)
+ * gatindex: global atom index of each local atom (cr->dd->gatindex)
+ */
+void getPhiOfElectrodeDD(gmx_pme_t pme, real *fullgrid,
+						 rvec *xpp, real *qpp, int homenr, int *gatindex,
+						 pme_atomcomm_t *atcForSpline,
+						 real rcutoff, matrix box, real ewaldcoeff, int NUserSelectGrid,
+						 real *UserSelectPosition, real *UserSetPot,
+						 real *externElectrodePot, real *externElectrodeReal, real *externElectrodeRec,
+						 t_commrec *cr)
+{
+	static GMX_GCD_THREAD_LOCAL int bFirst = 1;
+	static GMX_GCD_THREAD_LOCAL real boxX, boxY, boxZ, eta, rlist;
+	static GMX_GCD_THREAD_LOCAL real *PotRec, *PotReal, *Pot3dc, *PotRealTemp;
+	int i, j, g;
+	real qn, xnX, xnY, xnZ, deltaX, deltaY, deltaZ, rij;
+
+	if (bFirst)
+	{
+		boxX  = box[XX][XX];
+		boxY  = box[YY][YY];
+		boxZ  = box[ZZ][ZZ];
+		eta   = 19.79;
+		rlist = rcutoff * 1.2;
+		PotRec      = CreateVector2(NUserSelectGrid);
+		PotReal     = CreateVector2(NUserSelectGrid);
+		Pot3dc      = CreateVector2(NUserSelectGrid);
+		PotRealTemp = CreateVector2(NUserSelectGrid);
+		bFirst = 0;
+	}
+
+	for (i = 0; i < NUserSelectGrid; i++)
+	{
+		PotRealTemp[i] = 0.0;
+		PotReal[i]     = 0.0;
+		PotRec[i]      = 0.0;
+	}
+
+	/* Real-space part: only this rank's home bulk atoms contribute. */
+	for (i = 0; i < homenr; i++)
+	{
+		g = gatindex[i];
+		if (g < NUserSelectGrid)
+		{
+			continue;
+		}
+		qn  = qpp[i];
+		xnX = xpp[i][XX];
+		xnY = xpp[i][YY];
+		xnZ = xpp[i][ZZ];
+
+		if (qn == 0)
+		{
+			continue;
+		}
+		for (j = 0; j < NUserSelectGrid; j++)
+		{
+			deltaX = fabsf(xnX - UserSelectPosition[3 * j]);
+			if (deltaX > (boxX / 2))
+			{
+				deltaX = boxX - deltaX;
+			}
+			deltaY = fabsf(xnY - UserSelectPosition[3 * j + 1]);
+			if (deltaY > (boxY / 2))
+			{
+				deltaY = boxY - deltaY;
+			}
+			deltaZ = fabsf(xnZ - UserSelectPosition[3 * j + 2]);
+			if (deltaZ > (boxZ / 2))
+			{
+				deltaZ = boxZ - deltaZ;
+			}
+			if (deltaX < rlist && deltaY < rlist && deltaZ < rlist)
+			{
+				rij = sqrt(deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ);
+				if (rij < rcutoff)
+				{
+					PotRealTemp[j] += ONE_4PI_EPS0 / pme->epsilon_r * qn * (erfc(ewaldcoeff * rij) / rij - erfc(eta * rij) / rij);
+				}
+			}
+		}
+	}
+	/* Reduce the per-rank partial sums into the global real-space potential. */
+	gmx_sum(NUserSelectGrid, PotRealTemp, cr);
+
+	/* Reciprocal part from the full gathered grid. */
+	for (i = 0; i < NUserSelectGrid; i++)
+	{
+		PotRec[i] = getPhiKOfElectrodeFull(pme, fullgrid, atcForSpline, i);
+	}
+
+	/* Optional 3DC part. */
+	if (ThreedOrThreedc == 1)
+	{
+		for (i = 0; i < NUserSelectGrid; i++)
+		{
+			Pot3dc[i] = (UserSelectPosition[3 * i + 2] - boxZ / 2) * ElectricField;
+		}
+	}
+
+	for (i = 0; i < NUserSelectGrid; i++)
+	{
+		PotReal[i] += PotRealTemp[i];
+		if (ThreedOrThreedc == 1)
+		{
+			externElectrodePot[i]  = UserSetPot[i] - (PotReal[i] + PotRec[i] + Pot3dc[i]) * potUnit;
+			externElectrodeReal[i] = PotReal[i];
+			externElectrodeRec[i]  = PotRec[i] + Pot3dc[i];
+		}
+		else
+		{
+			externElectrodePot[i]  = UserSetPot[i] - (PotReal[i] + PotRec[i]) * potUnit;
+			externElectrodeReal[i] = PotReal[i];
+			externElectrodeRec[i]  = PotRec[i];
+		}
+	}
+}
+
+/* force_callzDD
+ * [parallel] Multi-rank variant of force_callz. Only this rank's home bulk
+ * atoms receive the electrode-bulk real-space force; the electrode positions
+ * and charges are global and identical on every rank. The force is written
+ * directly into the local force array fpp (index 0..homenr-1).
+ */
+void force_callzDD(gmx_pme_t pme, rvec *xpp, rvec *fpp, real *qpp, int homenr, int *gatindex,
+				   real rcutoff, matrix box, real ewaldcoeff, int NUserSelectGrid,
+				   real *UserSelectPosition, real *Qglob)
+{
+	static GMX_GCD_THREAD_LOCAL int bFirst = 1;
+	static GMX_GCD_THREAD_LOCAL real boxX, boxY, boxZ, alpha, alpha2, eta, eta2, rcutoff2, sqrtM_PI;
+	int i, j, g;
+	real qn, qelectrode, xnX, xnY, xnZ, deltaX, deltaY, deltaZ, rij, rij2, rij3, fij_r;
+
+	if (bFirst)
+	{
+		boxX      = box[XX][XX];
+		boxY      = box[YY][YY];
+		boxZ      = box[ZZ][ZZ];
+		alpha     = ewaldcoeff;
+		alpha2    = alpha * alpha;
+		eta       = 19.79;
+		eta2      = eta * eta;
+		rcutoff2  = rcutoff * rcutoff;
+		sqrtM_PI  = sqrt(M_PI);
+		bFirst = 0;
+	}
+
+	for (i = 0; i < homenr; i++)
+	{
+		g = gatindex[i];
+		if (g < NUserSelectGrid)
+		{
+			continue;
+		}
+		qn  = qpp[i];
+		xnX = xpp[i][XX];
+		xnY = xpp[i][YY];
+		xnZ = xpp[i][ZZ];
+
+		if (qn == 0)
+		{
+			continue;
+		}
+		for (j = 0; j < NUserSelectGrid; j++)
+		{
+			qelectrode = Qglob[j];
+			deltaX = xnX - UserSelectPosition[3 * j];
+			if (fabsf(deltaX) > (boxX / 2))
+			{
+				if (deltaX < 0)
+					deltaX = boxX + deltaX;
+				else
+					deltaX = -boxX + deltaX;
+			}
+			deltaY = xnY - UserSelectPosition[3 * j + 1];
+			if (fabsf(deltaY) > (boxY / 2))
+			{
+				if (deltaY < 0)
+					deltaY = boxY + deltaY;
+				else
+					deltaY = -boxY + deltaY;
+			}
+			deltaZ = xnZ - UserSelectPosition[3 * j + 2];
+			if (fabsf(deltaZ) > (boxZ / 2))
+			{
+				if (deltaZ < 0)
+					deltaZ = boxZ + deltaZ;
+				else
+					deltaZ = -boxZ + deltaZ;
+			}
+
+			if (fabsf(deltaX) < rcutoff && fabsf(deltaY) < rcutoff && fabsf(deltaZ) < rcutoff)
+			{
+				rij2 = deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ;
+				if (rij2 < rcutoff2)
+				{
+					rij   = sqrt(rij2);
+					rij3  = rij * rij2;
+					fij_r = 2 * alpha * exp(-alpha2 * rij2) / (sqrtM_PI * rij2) + erfc(alpha * rij) / (rij3)
+						- (2 * eta * exp(-eta2 * rij2) / (sqrtM_PI * rij2) + erfc(eta * rij) / (rij3));
+					fij_r = ONE_4PI_EPS0 / pme->epsilon_r * qn * qelectrode * fij_r;
+					fpp[i][XX] += fij_r * deltaX;
+					fpp[i][YY] += fij_r * deltaY;
+					fpp[i][ZZ] += fij_r * deltaZ;
+				}
+			}
+		}
 	}
 }
 
@@ -730,6 +1009,65 @@ void getPhiOfBulk(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, matrix box, re
 		else
 		{
 			bulkpot += grid[pmeidx];
+		}
+	}
+	*externBulkPot = bulkpot / loopN;
+}
+
+/* getPhiOfBulkDD
+ * [parallel] Variant of getPhiOfBulk that averages the full gathered potential
+ * grid. Every rank holds the complete grid, so the result is identical on all
+ * ranks and no reduction is required.
+ */
+void getPhiOfBulkDD(gmx_pme_t pme, real *fullgrid, matrix box, real *boundary, double *externBulkPot)
+{
+	int order;
+	int nx, ny, nz, calnx, calny, calnz;
+	real spacing_z, boxZ;
+	int boundary_low, boundary_top, loopN;
+	int index, i0, j0, k0, pmeidx;
+	double bulkpot;
+	real xnZ;
+
+	order = pme->pme_order;
+	nx = pme->nkx;
+	ny = pme->nky;
+	nz = pme->nkz;
+	spacing_z = box[ZZ][ZZ] / nz;
+	boxZ = box[ZZ][ZZ];
+
+	boundary_low = (int)((boundary[0] + MK_INT) / spacing_z);
+	boundary_top = (int)((boundary[1] + MK_INT) / spacing_z);
+	calnx = nx;
+	calny = ny;
+	calnz = boundary_top - boundary_low + 1;
+	if (calnz < 0)
+	{
+		printf("boundary_top %f is smaller than boundary_low %f\n", boundary[0], boundary[1]);
+		exit(0);
+	}
+	loopN = calnx * calny * calnz;
+
+	bulkpot = 0;
+
+	for (index = 0; index < loopN; index++)
+	{
+		i0 = index / (calny * calnz);
+		j0 = index / calnz - i0 * calny;
+		k0 = index % calnz;
+		i0 = i0 + (order / 2 - 1);
+		j0 = j0 + (order / 2 - 1);
+		k0 = k0 + (order / 2 - 1) + boundary_low;
+		xnZ = (k0 - (order / 2 - 1)) * spacing_z;
+		/* Wrap the grid indices over the periodic full grid. */
+		pmeidx = (((i0 % nx) * ny + (j0 % ny)) * nz) + (k0 % nz);
+		if (ThreedOrThreedc == 1)
+		{
+			bulkpot += fullgrid[pmeidx] + ElectricField * (xnZ - boxZ / 2);
+		}
+		else
+		{
+			bulkpot += fullgrid[pmeidx];
 		}
 	}
 	*externBulkPot = bulkpot / loopN;
