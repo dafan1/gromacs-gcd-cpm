@@ -4214,7 +4214,11 @@ int gmx_pme_do(gmx_pme_t pme,
 	 * separate from the local charge array). */
 	static GMX_GCD_THREAD_LOCAL rvec *elecX;
 	static GMX_GCD_THREAD_LOCAL real *elecQ;
-	static GMX_GCD_THREAD_LOCAL real *fullgrid;
+	/* [parallel] fullgrid is no longer needed: the reciprocal electrode
+	 * potential and the bulk potential are now computed with a distributed
+	 * interpolation over the local pmegrid core (C2).
+	 * static GMX_GCD_THREAD_LOCAL real *fullgrid;
+	 */
 	static GMX_GCD_THREAD_LOCAL real *Qglob;
 	int  		idx, index, ElectrodeIDtempi, ElectrodeIDtempj;
     int         gcdtrashint[99];
@@ -5175,22 +5179,22 @@ int gmx_pme_do(gmx_pme_t pme,
 
 		if (pme->nnodes > 1)
 		{
-			/* [parallel] DD path: gather the full potential grid, compute the
-			 * electrode potentials from the local home atoms plus the full
-			 * grid, solve the global induced charges, and write them into the
-			 * local charge array for the local electrode atoms only.
+			/* [parallel] DD path: distributed electrode potentials from the
+			 * local home atoms plus the local pmegrid core, solve the global
+			 * induced charges, and write them into the local charge array for
+			 * the local electrode atoms only.
 			 */
 			int *gatindex = DOMAINDECOMP(cr) ? cr->dd->gatindex : NULL;
-			if (fullgrid == NULL)
-			{
-				snew(fullgrid, pme->nkx * pme->nky * pme->nkz);
-			}
+			ivec ndata, fftoff, fftsize, start3;
 			if (Qglob == NULL)
 			{
 				snew(Qglob, NUserSelectGrid);
 			}
-			gcd_gather_full_grid(pme, grid, fullgrid, cr);
-			getPhiOfElectrodeDD(pme, fullgrid, x, charge, homenr, gatindex,
+			gmx_parallel_3dfft_real_limits(pme->pfft_setupA, ndata, fftoff, fftsize);
+			start3[XX] = pme->pmegrid_start_ix;
+			start3[YY] = pme->pmegrid_start_iy;
+			start3[ZZ] = pme->pmegrid_start_iz;
+			getPhiOfElectrodeDD(pme, grid, ndata, start3, x, charge, homenr, gatindex,
 								atcForSpline, rcutoff, box, ewaldcoeff, NUserSelectGrid,
 								UserSelectPosition, UserSetCurvePot,
 								potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut, cr);
@@ -5310,16 +5314,16 @@ int gmx_pme_do(gmx_pme_t pme,
 			 * electrode potentials; the averages are written out every
 			 * freqOut accumulations.
 			 */
-			/* [parallel] DD: gather the current grid and average it, otherwise
-			 * use the local grid (single rank). */
+			/* [parallel] DD: distributed average over the local cores,
+			 * otherwise the local grid (single rank). */
 			if (pme->nnodes > 1)
 			{
-				if (fullgrid == NULL)
-				{
-					snew(fullgrid, pme->nkx * pme->nky * pme->nkz);
-				}
-				gcd_gather_full_grid(pme, grid, fullgrid, cr);
-				getPhiOfBulkDD(pme, fullgrid, box, boundary, &potBulkOut);
+				ivec ndata, fftoff, fftsize, start3;
+				gmx_parallel_3dfft_real_limits(pme->pfft_setupA, ndata, fftoff, fftsize);
+				start3[XX] = pme->pmegrid_start_ix;
+				start3[YY] = pme->pmegrid_start_iy;
+				start3[ZZ] = pme->pmegrid_start_iz;
+				getPhiOfBulkDD(pme, grid, ndata, start3, box, boundary, cr, &potBulkOut);
 			}
 			else
 			{

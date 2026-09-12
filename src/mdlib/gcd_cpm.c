@@ -493,20 +493,101 @@ void getPhiOfElectrode(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, pme_atomc
 	}
 }
 
+/* getPhiKOfElectrodeDist
+ * [parallel] Distributed variant of getPhiKOfElectrode. Instead of the
+ * complete grid it uses only this rank's local pmegrid core: for every
+ * B-spline stencil point whose global grid index falls inside
+ * [start, start+ndata) the local grid value is accumulated. Summing the
+ * per-rank partial results across ranks (gmx_sum) yields the full
+ * interpolation without gathering the whole grid.
+ *
+ * atc must hold the electrode-site splines built with a global (identity)
+ * grid index map, so that atc->idx holds global base grid indices.
+ */
+real getPhiKOfElectrodeDist(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, int atomID,
+							const int *ndata, const int *start)
+{
+	splinedata_t *spline;
+	int n, ithx, ithy, ithz, i0, j0, k0, gx, gy, gz, lx, ly, lz;
+	int *idxptr;
+	real pot, tx, ty, gval;
+	real *thx, *thy, *thz;
+	int norder, order;
+	int nkx, nky, nkz, pny, pnz;
+
+	spline = &atc->spline[0];
+	order  = pme->pme_order;
+	nkx    = pme->nkx;
+	nky    = pme->nky;
+	nkz    = pme->nkz;
+	pny    = pme->pmegrid_ny;
+	pnz    = pme->pmegrid_nz;
+
+	n      = atomID;
+	idxptr = atc->idx[n];
+	norder = n * order;
+
+	i0 = idxptr[XX];
+	j0 = idxptr[YY];
+	k0 = idxptr[ZZ];
+
+	thx = spline->theta[XX] + norder;
+	thy = spline->theta[YY] + norder;
+	thz = spline->theta[ZZ] + norder;
+
+	pot = 0;
+	for (ithx = 0; ithx < order; ithx++)
+	{
+		gx = (i0 + ithx) % nkx;
+		if (gx < start[XX] || gx >= start[XX] + ndata[XX])
+		{
+			continue;
+		}
+		lx = gx - start[XX];
+		tx = thx[ithx];
+
+		for (ithy = 0; ithy < order; ithy++)
+		{
+			gy = (j0 + ithy) % nky;
+			if (gy < start[YY] || gy >= start[YY] + ndata[YY])
+			{
+				continue;
+			}
+			ly = gy - start[YY];
+			ty = thy[ithy];
+
+			for (ithz = 0; ithz < order; ithz++)
+			{
+				gz = (k0 + ithz) % nkz;
+				if (gz < start[ZZ] || gz >= start[ZZ] + ndata[ZZ])
+				{
+					continue;
+				}
+				lz   = gz - start[ZZ];
+				gval = grid[(lx * pny + ly) * pnz + lz];
+				pot += tx * ty * thz[ithz] * gval;
+			}
+		}
+	}
+
+	return pot;
+}
+
 /* getPhiOfElectrodeDD
  * [parallel] Multi-rank (domain-decomposed) variant of getPhiOfElectrode.
  *
  * The real-space part PotReal is summed only over this rank's home bulk atoms
- * (the ones with global index >= NUserSelectGrid) and then reduced over all
- * ranks with gmx_sum. The reciprocal part PotRec is interpolated from the full
- * potential grid gathered by pme.c, using electrode-site splines that were
- * built with a global (identity) grid index map. The final assembly is
- * identical to getPhiOfElectrode.
+ * (electrode atoms excluded through the index map) and then reduced over all
+ * ranks with gmx_sum. The reciprocal part PotRec is computed by a distributed
+ * interpolation over the local pmegrid core (getPhiKOfElectrodeDist) and then
+ * reduced. The final assembly is identical to getPhiOfElectrode.
  *
- * xpp/qpp : this rank's home coordinates/charges (index 0..homenr-1)
- * gatindex: global atom index of each local atom (cr->dd->gatindex)
+ * grid      : this rank's local PME potential grid (pmegrid)
+ * ndata/start: local core size and global start of the pmegrid
+ * xpp/qpp   : this rank's home coordinates/charges (index 0..homenr-1)
+ * gatindex  : global atom index of each local atom (cr->dd->gatindex)
  */
-void getPhiOfElectrodeDD(gmx_pme_t pme, real *fullgrid,
+void getPhiOfElectrodeDD(gmx_pme_t pme, real *grid, const int *ndata, const int *start,
 						 rvec *xpp, real *qpp, int homenr, int *gatindex,
 						 pme_atomcomm_t *atcForSpline,
 						 real rcutoff, matrix box, real ewaldcoeff, int NUserSelectGrid,
@@ -588,11 +669,13 @@ void getPhiOfElectrodeDD(gmx_pme_t pme, real *fullgrid,
 	/* Reduce the per-rank partial sums into the global real-space potential. */
 	gmx_sum(NUserSelectGrid, PotRealTemp, cr);
 
-	/* Reciprocal part from the full gathered grid. */
+	/* Reciprocal part: distributed interpolation over the local pmegrid core,
+	 * then reduce the per-rank partial sums. */
 	for (i = 0; i < NUserSelectGrid; i++)
 	{
-		PotRec[i] = getPhiKOfElectrodeFull(pme, fullgrid, atcForSpline, i);
+		PotRec[i] = getPhiKOfElectrodeDist(pme, grid, atcForSpline, i, ndata, start);
 	}
+	gmx_sum(NUserSelectGrid, PotRec, cr);
 
 	/* Optional 3DC part. */
 	if (ThreedOrThreedc == 1)
@@ -1083,24 +1166,27 @@ void getPhiOfBulk(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, matrix box, re
 }
 
 /* getPhiOfBulkDD
- * [parallel] Variant of getPhiOfBulk that averages the full gathered potential
- * grid. Every rank holds the complete grid, so the result is identical on all
- * ranks and no reduction is required.
+ * [parallel] Distributed variant of getPhiOfBulk. Each rank sums the slab grid
+ * points that fall inside its local pmegrid core, and the per-rank sums and
+ * counts are reduced across ranks. No full-grid gather is needed.
  */
-void getPhiOfBulkDD(gmx_pme_t pme, real *fullgrid, matrix box, real *boundary, double *externBulkPot)
+void getPhiOfBulkDD(gmx_pme_t pme, real *grid, const int *ndata, const int *start,
+					matrix box, real *boundary, t_commrec *cr, double *externBulkPot)
 {
 	int order;
 	int nx, ny, nz, calnx, calny, calnz;
 	real spacing_z, boxZ;
 	int boundary_low, boundary_top, loopN;
-	int index, i0, j0, k0, pmeidx;
-	double bulkpot;
+	int index, i0, j0, k0, gi, gj, gk, lx, ly, lz, pny, pnz;
+	double bulkpot, cnt;
 	real xnZ;
 
 	order = pme->pme_order;
 	nx = pme->nkx;
 	ny = pme->nky;
 	nz = pme->nkz;
+	pny = pme->pmegrid_ny;
+	pnz = pme->pmegrid_nz;
 	spacing_z = box[ZZ][ZZ] / nz;
 	boxZ = box[ZZ][ZZ];
 
@@ -1117,6 +1203,7 @@ void getPhiOfBulkDD(gmx_pme_t pme, real *fullgrid, matrix box, real *boundary, d
 	loopN = calnx * calny * calnz;
 
 	bulkpot = 0;
+	cnt = 0;
 
 	for (index = 0; index < loopN; index++)
 	{
@@ -1127,18 +1214,30 @@ void getPhiOfBulkDD(gmx_pme_t pme, real *fullgrid, matrix box, real *boundary, d
 		j0 = j0 + (order / 2 - 1);
 		k0 = k0 + (order / 2 - 1) + boundary_low;
 		xnZ = (k0 - (order / 2 - 1)) * spacing_z;
-		/* Wrap the grid indices over the periodic full grid. */
-		pmeidx = (((i0 % nx) * ny + (j0 % ny)) * nz) + (k0 % nz);
+		/* Wrap the grid indices over the periodic full grid and keep only the
+		 * points that this rank owns (its local core). */
+		gi = i0 % nx;
+		gj = j0 % ny;
+		gk = k0 % nz;
+		if (gi < start[XX] || gi >= start[XX] + ndata[XX]) continue;
+		if (gj < start[YY] || gj >= start[YY] + ndata[YY]) continue;
+		if (gk < start[ZZ] || gk >= start[ZZ] + ndata[ZZ]) continue;
+		lx = gi - start[XX];
+		ly = gj - start[YY];
+		lz = gk - start[ZZ];
 		if (ThreedOrThreedc == 1)
 		{
-			bulkpot += fullgrid[pmeidx] + ElectricField * (xnZ - boxZ / 2);
+			bulkpot += grid[(lx * pny + ly) * pnz + lz] + ElectricField * (xnZ - boxZ / 2);
 		}
 		else
 		{
-			bulkpot += fullgrid[pmeidx];
+			bulkpot += grid[(lx * pny + ly) * pnz + lz];
 		}
+		cnt += 1.0;
 	}
-	*externBulkPot = bulkpot / loopN;
+	gmx_sumd(1, &bulkpot, cr);
+	gmx_sumd(1, &cnt, cr);
+	*externBulkPot = bulkpot / cnt;
 }
 
 /* getPhiOfElectrodeRerun

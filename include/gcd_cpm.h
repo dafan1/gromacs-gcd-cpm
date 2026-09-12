@@ -41,7 +41,11 @@ extern void getPhiOfElectrode(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, pm
  * full gathered potential grid. */
 extern real getPhiKOfElectrodeFull(gmx_pme_t pme, real *fullgrid, pme_atomcomm_t *atc, int atomID);
 
-extern void getPhiOfElectrodeDD(gmx_pme_t pme, real *fullgrid,
+/* [parallel] Distributed interpolation over the local pmegrid core. */
+extern real getPhiKOfElectrodeDist(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, int atomID,
+					    const int *ndata, const int *start);
+
+extern void getPhiOfElectrodeDD(gmx_pme_t pme, real *grid, const int *ndata, const int *start,
 					    rvec *xpp, real *qpp, int homenr, int *gatindex,
 					    pme_atomcomm_t *atcForSpline,
 					    real rcutoff, matrix box, real ewaldcoeff, int NUserSelectGrid,
@@ -66,4 +70,5 @@ extern void getPhiOfElectrodeRerun(gmx_pme_t pme, int NUserSelectGrid, float *Ma
 
 extern void getPhiOfBulk(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, matrix box, real *boundary, double *externBulkPot);
 
-extern void getPhiOfBulkDD(gmx_pme_t pme, real *fullgrid, matrix box, real *boundary, double *externBulkPot);
+extern void getPhiOfBulkDD(gmx_pme_t pme, real *grid, const int *ndata, const int *start,
+					    matrix box, real *boundary, t_commrec *cr, double *externBulkPot);
