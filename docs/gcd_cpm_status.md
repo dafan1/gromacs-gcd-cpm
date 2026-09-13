@@ -84,3 +84,49 @@ b5f4742 Validate the GCD/CPM electrode-site assumption
 3. **性能/扩展性**：小体系 PME 主导、看不出加速；大体系（MXENE）多 rank 有效。
 4. **非恒等映射**已按逻辑实现，MXENE 实测通过；但缺少"同一物理体系、不同记录序结果应相同"的严格对照测试。
 5. `gcd_make_full_splines` 仍是临时交换 PME 内部字段的 hack（只调一次，无性能影响）。
+
+## 9. 已修复：DD 下电极电荷未计入能量（2026-09-13 发现并修复）
+
+### 现象
+MXENE，同一初始构型，对照 `data/MXENE/initial/1_2V/run.log`（原始代码，`-ntmpi 1`）：
+
+| 配置 | 第 0 步 Potential | 第 1000 步 Potential |
+|---|---|---|
+| 原始代码（单 rank） | -1.787e6 | **+1.041e6** |
+| 当前代码 `-ntmpi 1` | -1.787e6 | **+1.040e6**（正确） |
+| 当前代码 `-ntmpi 2/4/8` | -1.787e6 | **-1.786e6**（错误，停在中性 Q=0 值） |
+
+- 用 `Extract_Electrode_Charges.py` 对照 20 步电极电荷：单 rank 与 2 rank 的净电荷差仅 0.2%
+  （单：V=-1 → -0.020935、V=+1 → +0.020928；2 rank：-0.020980 / +0.020938）。
+- **电荷求解正确，只有能量错误**：DD 下 `Coulomb (SR)` 少了约 **2.8e6 kJ/mol**。
+- 缺失项基本是**电极–电极/自能**（电极冻结，T-electrode=0），对电解质受力无贡献，
+  因此轨迹仍只差 0.006 nm（20 步）——这就是此前误判"势能一致"的原因（当时只比了 step-0 与坐标）。
+
+### 根因（已定位）
+不是"halo 没写"这么简单。DD 每次**重分区**都会调用 `atoms2md()`（`domdec.c`）
+用拓扑里的静态电荷**重建 `md->chargeA`**，把电极原子重置为初始（中性）电荷；
+而 Verlet 非键核在**每次 neighbor search 时**把 `md->chargeA` 拷进 nbnxn buffer
+（`nbnxn_atomdata_set`，`sim_util.c`）。两者叠加导致：每个 NS 步（每 `nstlist` 步）
+buffer 里拿到的是被重置后的中性电极电荷 → 实空间 Coulomb 的电极自能整段消失。
+单 rank 没有 DD 重分区，所以不受影响。
+
+### 修复（已实现）
+1. `force.c`：把 GCD 状态（`ElectrodeQ` 等）从 `do_force_lowlevel` 内部移到文件作用域，
+   新增 `gcd_reapply_electrode_charges(cr, md)`，对**全部本地原子**（home + 通信 halo）
+   用全局复制的 `ElectrodeQ` 写回 `md->chargeA`。
+2. `sim_util.c`：在 `do_force_cutsVERLET()` 的 neighbor search **之前**调用
+   `gcd_reapply_electrode_charges()`，保证 nbnxn buffer 拿到的是已求解的电极电荷。
+3. `force.c` 内原来的 DD 写回循环从 `md->homenr` 扩到 `md->nr`（halo 也写），
+   原 home-only 循环保留为注释。
+
+### 验证（MXENE，1000 步，stdout 重定向到 `out_charge.txt` 与 log 分离）
+| 配置 | 第 0 步 | 第 1000 步 Total | 每步平均 Total |
+|---|---|---|---|
+| 原始代码（单 rank，`run.log`） | -1.780e6 | +1.051e6 | — |
+| 修复前 `-ntmpi 1` | -1.780e6 | +1.050e6 | 1.02055e6 |
+| 修复前 `-ntmpi 4` | -1.780e6 | **-1.777e6（错）** | -1.77715e6 |
+| **修复后 `-ntmpi 4`** | -1.780e6 | **+1.050e6** | **1.02055e6（与单 rank 一致）** |
+
+- 单 rank 与 4 rank 的 step-1000 Total 均为 **+1.050e6**，每步平均均为 **1.02055e6**（逐位一致）。
+- `Extract_Electrode_Charges.py`：净电极电荷 ±0.003～0.004 e（单/多 rank 同量级、异号配对正确）。
+- 性能（1000 步）：单 rank 0.939 ns/day，4 rank **3.093 ns/day（3.3x）**。

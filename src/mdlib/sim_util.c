@@ -881,6 +881,15 @@ void do_force_cutsVERLET(FILE *fplog, t_commrec *cr,
     }
 #endif /* GMX_MPI */
 
+    /* [parallel][fix] Re-apply the solved electrode charges to md->chargeA
+     * before the neighbour search copies them into the nbnxn buffer: the DD
+     * (re)partitioning rebuilds chargeA from the topology (neutral electrode
+     * charge), which would otherwise make the electrode self-energy vanish. */
+    {
+        extern void gcd_reapply_electrode_charges(t_commrec *cr, t_mdatoms *md);
+        gcd_reapply_electrode_charges(cr, mdatoms);
+    }
+
     /* do gridding for pair search */
     if (bNS)
     {
@@ -1040,8 +1049,8 @@ void do_force_cutsVERLET(FILE *fplog, t_commrec *cr,
                 nbnxn_cuda_init_pairlist(nbv->cu_nbv,
                                          nbv->grp[eintNonlocal].nbl_lists.nbl[0],
                                          eintNonlocal);
-            }
-            wallcycle_stop(wcycle, ewcNS);
+        }
+        wallcycle_stop(wcycle, ewcNS);
         }
         else
         {

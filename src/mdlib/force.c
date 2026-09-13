@@ -155,6 +155,64 @@ static void reduce_thread_forces(int n, rvec *f,
     }
 }
 
+/* ------------------------------------------------------------------
+ * GCD/CPM electrode state.
+ * [parallel] Thread-local per rank. Moved to file scope (was inside
+ * do_force_lowlevel) so that the solved electrode charges can be
+ * re-applied to md->chargeA from outside, see
+ * gcd_reapply_electrode_charges(). The original in-function
+ * declarations are kept (commented) for reference.
+ * ------------------------------------------------------------------ */
+static GMX_GCD_THREAD_LOCAL int bFirst = 1, bCalculatQ = 1, CalcQcounter = 0, NelectrodeAtom, NelectrodeAtomOuter, NelectrodeAtomInner, CalcQfreq, OutQfreq;
+static GMX_GCD_THREAD_LOCAL real *ElectrodeQ, *ElectrodeQ_avg;
+
+/* [parallel][fix] Re-apply the last solved electrode charges to
+ * md->chargeA for all local atoms (home + communicated).
+ *
+ * Why this is needed: with domain decomposition the DD (re)partitioning
+ * rebuilds md->chargeA from the topology (atoms2md), which resets the
+ * electrode atoms to their static (neutral) charge. The Verlet non-bonded
+ * kernel copies md->chargeA into its nbnxn buffer at every neighbour
+ * search, so if the electrode charges are missing at that moment the
+ * real-space Coulomb electrode self-energy disappears (the reported
+ * potential stays at the Q=0 value) even though the charge solve itself
+ * is correct. ElectrodeQ is replicated on all ranks (gmx_sum), so this
+ * needs no communication.
+ */
+void gcd_reapply_electrode_charges(t_commrec *cr, t_mdatoms *md)
+{
+    if (ElectrodeQ == NULL || md == NULL)
+    {
+        return;
+    }
+    if (DOMAINDECOMP(cr))
+    {
+        int *gatindex = cr->dd->gatindex;
+        int l, g, rec;
+        for (l = 0; l < md->nr; l++)
+        {
+            g   = gatindex[l];
+            rec = gcd_record_of_atom(g);
+            if (rec >= 0)
+            {
+                md->chargeA[l] = ElectrodeQ[rec];
+            }
+        }
+    }
+    else
+    {
+        int rec, a;
+        for (rec = 0; rec < NelectrodeAtom; rec++)
+        {
+            a = gcd_atom_of_record(rec);
+            if (a >= 0)
+            {
+                md->chargeA[a] = ElectrodeQ[rec];
+            }
+        }
+    }
+}
+
 void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
                        t_forcerec *fr,      t_inputrec *ir,
                        t_idef     *idef,    t_commrec  *cr,
@@ -486,14 +544,14 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
          *      accumulate/output the layer-charge diagnostics.
          * ------------------------------------------------------------------
          */
-        /* GCD control state.
-         * [parallel] Thread-local so every rank keeps its own counters and
-         * buffers (original shared declarations kept for reference):
-         *   static int bFirst = 1, bCalculatQ=1, CalcQcounter=0, ...;
-         *   static real *ElectrodeQ, *ElectrodeQ_avg;
-         */
-		static GMX_GCD_THREAD_LOCAL int bFirst = 1, bCalculatQ=1, CalcQcounter=0, NelectrodeAtom, NelectrodeAtomOuter, NelectrodeAtomInner, CalcQfreq, OutQfreq;
-		static GMX_GCD_THREAD_LOCAL real *ElectrodeQ, *ElectrodeQ_avg;
+		/* GCD control state.
+		 * [parallel] Thread-local so every rank keeps its own counters and
+		 * buffers. The declarations were moved to file scope so that
+		 * gcd_reapply_electrode_charges() can access ElectrodeQ; the original
+		 * in-function declarations are kept (commented) for reference:
+		 *   static GMX_GCD_THREAD_LOCAL int bFirst = 1, bCalculatQ=1, CalcQcounter=0, NelectrodeAtom, NelectrodeAtomOuter, NelectrodeAtomInner, CalcQfreq, OutQfreq;
+		 *   static GMX_GCD_THREAD_LOCAL real *ElectrodeQ, *ElectrodeQ_avg;
+		 */
 		FILE        *GCDparameters;
         real tmpgcd;
         int trashgcd[99];
@@ -810,14 +868,25 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 		}
 
 		/* Restore the electrode charges so that the force calculation below
-		 * uses the charges that were just solved. Under DD write only the
-		 * local electrode atoms.
+		 * uses the charges that were just solved.
+		 *
+		 * [parallel][fix] Under DD we must write ALL local atoms, not only the
+		 * home atoms: the Verlet non-bonded kernel reads mdatoms->chargeA for
+		 * the communicated (halo) atoms as well, and those copies are otherwise
+		 * never updated with the solved electrode charges. If the halo copies
+		 * keep the initial (neutral) charge, the real-space Coulomb energy of
+		 * the electrode (self / electrode-electrode term) disappears under DD
+		 * even though the charge solve itself is correct.
+		 *   md->nr      = number of local atoms (home + communicated)
+		 *   gatindex[l] = global atom index of local atom l (valid for [0,nr))
+		 * Original home-only loop kept for reference:
+		 *   for (l = 0; l < md->homenr; l++)
 		 */
 		if (DOMAINDECOMP(cr))
 		{
 			int *gatindex = cr->dd->gatindex;
 			int l, g, rec;
-			for (l = 0; l < md->homenr; l++)
+			for (l = 0; l < md->nr; l++)
 			{
 				g   = gatindex[l];
 				rec = gcd_record_of_atom(g);
