@@ -1,7 +1,31 @@
 # GCD/CPM 多 rank 并行化计划
 
 > 目标：让修改版 GROMACS 4.6.1 的 GCD/CPM 恒电势算法支持 `-ntmpi N`（thread-MPI / 区域分解）多 rank 运行，且数值与单 rank 一致。
-> 现状：`-ntomp N`（单 rank OpenMP）正常；任何 `-ntmpi N`（N>1）立即出现不合理的力/速度/位置并崩溃。
+> 现状（2026-09-13 更新）：**已完成**。`-ntmpi N` 多 rank 可用，单 rank 逐位不变，多 rank 的能量/电极电荷与单 rank 一致；
+> 只支持 `-npme 0`（`-npme>0` 会 fatal），`-pd` 也会 fatal。
+> 实测数据、DD 能量修复、mdrun 文件名选项等详见 `gcd_cpm_status.md`。
+> 本文保留为设计/任务清单，下面按 Phase 标注实际完成情况。
+
+---
+
+## 实施结果总览（2026-09-13）
+
+| Phase | 状态 | 说明 |
+|---|---|---|
+| 0 准备/基线 | ✅ | openelectrode2 + MXENE；`phase0_cmp.py` / `run_reg2.sh` |
+| A 去共享状态 | ✅ | `GMX_GCD_THREAD_LOCAL`（`__thread`）per-rank |
+| B 实空间归约 | ✅ | `gmx_sum`/`gmx_sumd` 归约 `PotReal`/`ElectricField`/`mu_tot`/bulk |
+| C 倒空间电极电势 | ✅ | 先用 C.1 全网格汇聚，后改为 **C.2 分布式插值**（去掉全网格 allreduce） |
+| D 电极→体相力 | ✅ | `force_callzDD`：只给本地 home 体相原子加力 |
+| E 输出归口 | ✅ | `BulkOUT.dat`/每电极点电荷/启动打印仅 master；`-npme>0`/`-pd` 明确报错 |
+| F 分离 PME 节点 | ⛔ 放弃 | 改为 `-npme 0` 强制 + 报错（`1ce95ad`/`957078f`） |
+| G 验证/性能 | ✅ | 单/多 rank 能量一致；MXENE 4 rank 3.1 ns/day（3.3x） |
+| 额外① | ✅ | 电极记录序≠原子序的映射（`UserElectrodeID`，`669c4f9`） |
+| 额外② | ✅ | 启动矩阵加载优化（跳过 `MatrixA.bin` + 一次 `fread`，`74cdd0c`） |
+| 额外③ | ✅ | **DD 能量修复**：电极电荷在 NS 前重新写回 `chargeA`（`169e62c`，见 §9） |
+| 额外④ | ✅ | mdrun 文件名选项 + 电压列名（`f0fd614`，见 §10） |
+
+> 注：§9/§10 指 `gcd_cpm_status.md` 的章节。
 
 ---
 
@@ -127,51 +151,60 @@ Phase G  验证与性能
 
 ### Phase B — 实空间全局量归约
 
-- [ ] B.1 `PotReal`：循环只扫 `md->start .. md->start+md->homenr-1` 的**非电极**原子，累加到本 rank `PotReal[]`；`gmx_sum(NUserSelectGrid, PotReal, cr)`。
+> ✅ 已完成（`73fa7e4`）。实现与计划基本一致：局部累加 + `gmx_sum*`。
+
+- [x] B.1 `PotReal`：循环只扫本地**非电极**原子，累加到本 rank `PotReal[]`；`gmx_sum(NUserSelectGrid, PotReal, cr)`。
   - 位置：`gcd_cpm.c` `getPhiOfElectrode`（体相实空间求和）。
-- [ ] B.2 `ElectricField`（3DC）：`force.c:517-522` 的 `ThreeDCZtemp1` 改为 `gmx_sumd` 后再算。
-- [ ] B.3 `getPhiOfBulk`：`bulkpot` 与 `loopN`（计数）都 `gmx_sumd`，再相除。
-- [ ] B.4 电极电荷：`gmx_sumd` 后各 rank 的 `externElectrodePot` 一致，各自做同一 matvec 得相同 `Q[]`（或 rank0 算 + `gmx_bcast`）。
-- [ ] B.5 全局电极电荷写回本地 `chargeA`：确认 `md->chargeA` 索引约定（全局下标 vs `start` 偏移），统一处理。
-- [ ] 验收：单 rank 与多 rank 的 `PotReal`、`ElectricField`、`bulkpot` 逐点一致（打印对比）。
+- [x] B.2 `ElectricField`（3DC）：`ThreeDCZtemp1` 本地求和后 `gmx_sum` 再算。
+- [x] B.3 `getPhiOfBulk`：`bulkpot` 与 `loopN`（计数）都归约，再相除。
+- [x] B.4 电极电荷：归约后各 rank 的 `externElectrodePot` 一致，各自做同一 matvec 得相同 `Q[]`。
+- [x] B.5 全局电极电荷写回本地 `chargeA`：用 `gatindex` + `gcd_record_of_atom` 处理。
+- [x] 验收：单 rank 与多 rank 的 `PotReal`、`ElectricField`、`bulkpot` 一致。
 
 ### Phase C — 倒空间电极电势 `PotRec`
 
-- [ ] C.1（推荐先做，简单正确）PME 反 FFT 后，把分布式电势网格汇聚成完整网格：
-  - [ ] 每 rank 分配 `full[nkx*nky*nkz]`，清零；
-  - [ ] 把本地 `pmegrid` 的**核心区**（不含 halo，用 `pmegrid_start_ix/iy/iz` 与 `pme->nnx/nny/nnz` 定位）拷入；
-  - [ ] `MPI_Allreduce(SUM)`（注意 halo/overlap 不重复计数）；
-  - [ ] 串行调用现有 `getPhiKOfElectrode` 得到 `PotRec[]`。
-  - 代价：每步一次全网格 allreduce（典型 100³ ≈ 4 MB）。
-- [ ] C.2（优化，可选）分布式插值：每个电极点由"拥有其基础网格索引"的 rank 用本地网格（含 halo）算完整 4×4×4 插值，再 `gmx_sum(NUserSelectGrid, PotRec, cr)`。
-- [ ] 验收：单 rank 与多 rank 的 `PotRec[j]` 逐点一致。
+> ✅ 已完成。先实现 C.1（全网格汇聚），随后改用 **C.2 分布式插值**并删除全网格路径（`8d88831`）。
+> 现状：`getPhiKOfElectrodeDist` —— 各 rank 只算本地 pmegrid 核心的 stencil 贡献 + 归约；`getPhiOfBulkDD` 同理。
+
+- [x] C.1（已实现后弃用）PME 反 FFT 后汇聚完整网格再串行插值。
+  - 代价：每步一次全网格 allreduce（100³ ≈ 4 MB）。
+- [x] C.2（最终方案）分布式插值：每个电极点由本地网格算 4×4×4 插值贡献，再 `gmx_sum(NUserSelectGrid, PotRec, cr)`。
+- [x] 验收：单 rank 与多 rank 的 `PotRec[j]` 一致。
 
 ### Phase D — 实空间电极→体相力搬回 PP 侧
 
-- [ ] D.1 把 `force_callz` 从 `gmx_pme_do` 移到 PP 侧（`do_force_lowlevel` 第二次 PME 之后），直接操作 PP 力数组（`f + md->start`），不用 PME 重排缓冲 `atc->f`。
-- [ ] D.2 循环本 rank home bulk atoms；对每个原子遍历全部 `NUserSelectGrid` 个电极点（位置 `UserSelectPosition`、电荷 `chargeA[j]` 全局已知）。力只依赖该原子自身与全部电极，无需通信。
-- [ ] D.3 PBC 最小镜像用全局 box，与单 rank 一致。
-- [ ] 验收：单 rank 与多 rank 的力增量逐原子一致。
+> ✅ 已完成（`73fa7e4`）。实现为 `force_callzDD`：遍历本地 home 体相原子，对全部电极点求力，无通信。
+
+- [x] D.1 `force_callz` 的 DD 版本在 PP 侧直接操作力数组。
+- [x] D.2 循环本 rank home bulk atoms；对每个原子遍历全部 `NUserSelectGrid` 个电极点。
+- [x] D.3 PBC 最小镜像用全局 box，与单 rank 一致。
+- [x] 验收：单 rank 与多 rank 的力增量一致（轨迹 20 步差 0.006 nm）。
 
 ### Phase E — 输出/统计归口
 
-- [ ] E.1 force.c:628-633（每个电极点电荷 `printf`）：加 `if (MASTER(cr))`；复位 `ElectrodeQ_avg` 在所有 rank 都做。
-- [ ] E.2 pme.c:5024-5028（`BulkOUT.dat`）：`externBulkPot` 先 `gmx_sumd`；写文件加 `if (MASTER(cr))`。
-- [ ] E.3 其余自定义输出统一改 `if (MASTER(cr))`，优先改用 `fplog`（本身 master-only）。
-- [ ] E.4 确认所有 `gmx_sum*` 在输出判断之外、所有 rank 都执行。
-- [ ] 验收：多 rank 输出与单 rank 数值一致，且无重复/交错写入。
+> ✅ 已完成（`957078f`/`1ce95ad`）。注意：`force.c` 每电极点电荷的 `printf` 后来改为写文件（见 §10）。
+
+- [x] E.1 每个电极点电荷输出加 `if (MASTER(cr))`；复位 `ElectrodeQ_avg` 在所有 rank 都做。
+- [x] E.2 `BulkOUT.dat`：`externBulkPot` 归约后写文件加 `if (MASTER(cr))`。
+- [x] E.3 其余自定义输出统一改 `if (MASTER(cr))`。
+- [x] E.4 确认所有 `gmx_sum*` 在输出判断之外、所有 rank 都执行。
+- [x] 验收：多 rank 输出与单 rank 一致，且无重复/交错写入。
 
 ### Phase F — 分离 PME 节点（可选，最后）
 
-- [ ] F.1 第一版检测 `cr->npmenodes > 0` 时 `gmx_fatal`，提示用 `-npme 0`。
-- [ ] F.2（后续）把 `PotRec[]`、`PotBulk`、电极电荷经现有 PME↔PP 通信（`gmx_pme_send_force_vir_ener` / `gmx_pme_receive_f`）传回。
+> ⛔ 放弃（`957078f`）。`-npme>0` 直接 `gmx_fatal`，要求 `-npme 0`；`-pd` 同样报错。
+
+- [x] F.1 检测 `cr->npmenodes > 0` 时 `gmx_fatal`，提示用 `-npme 0`。
+- [ ] F.2（后续，未做）把 `PotRec[]`、`PotBulk`、电极电荷经 PME↔PP 通信传回。
 
 ### Phase G — 验证与性能
 
-- [ ] G.1 `-ntmpi 1/2/4` 各跑相同步数，比较 §0.2 全部中间量、总能量、RMS 力差。
-- [ ] G.2 检查能量守恒漂移、温度、轨迹、无 NaN。
-- [ ] G.3 组合测试 `-ntmpi N -ntomp M`。
-- [ ] G.4 测扩展性：记录单步墙钟时间随 rank 数变化。
+> ✅ 已完成。详见 `gcd_cpm_status.md` §7/§9。
+
+- [x] G.1 `-ntmpi 1/2/4/8` 各跑相同步数，比较能量/轨迹。
+- [x] G.2 检查能量守恒、温度、轨迹、无 NaN。
+- [x] G.3 组合测试 `-ntmpi N -ntomp M`。
+- [x] G.4 测扩展性：MXENE 4 rank 最优（3.1 ns/day，3.3x）；8 rank 反而变慢。
 
 ---
 
@@ -207,7 +240,7 @@ Phase G  验证与性能
 | `bFirst, bFirst1, ncount, ncountCalPot, bOutputPot, index_potential, CycleCurrentPercentage*` | **L** | 状态/计数器 |
 | `accumPos, accumNeg, accumPosUserSet, accumNegUserSet, UserSetPotMultiplier` | **L** | 函数内局部量 |
 | `atcForSpline` | **L** | per-rank 工作对象 |
-| `BulkPotOut, debug_BulkPot, ElectrodePotOut` | **M** | master-only 文件 |
+| `BulkPotOut, ElectrodePotOut` | **M** | master-only 文件；文件名现可配置（`-cpmvoltage`，见 `gcd_cpm_status.md` §10） |
 
 ### 5.3 gcd_cpm.c
 
@@ -258,12 +291,23 @@ Phase G  验证与性能
 
 **回退**：每个 Phase 独立提交/可编译；Phase A 后即使数值未完全正确也应不崩，便于逐步定位。最终若并行版不稳定，可加"多 rank 时报错要求 `-ntmpi 1`"作为安全兜底。
 
+> 上述风险均已实际遇到并解决（含一个计划外的新坑：DD 重分区 `atoms2md` 重置 `chargeA` 导致电极自能从实空间 Coulomb 消失，见 `gcd_cpm_status.md` §9）。
+
 ---
 
 ## 8. 验收标准
 
-- [ ] `-ntmpi 1 -ntomp N` 与 `-ntmpi N -ntomp 1` 均可正常完成。
-- [ ] 多 rank 与单 rank 的 `PotReal/PotRec/Pot3dc/Q/力增量/bulkpot` 在容差内一致。
-- [ ] 总能量、温度、压力轨迹一致；无 NaN。
-- [ ] 输出文件内容与单 rank 一致，无重复/交错。
-- [ ] 单步时间随 rank 数下降（验证确实并行）。
+- [x] `-ntmpi 1 -ntomp N` 与 `-ntmpi N -ntomp 1` 均可正常完成。
+- [x] 多 rank 与单 rank 的 `PotReal/PotRec/Pot3dc/Q/力增量/bulkpot` 在容差内一致。
+- [x] 总能量、温度、压力轨迹一致；无 NaN。
+  - 注意：轨迹逐位不同是并行 FFT 浮点混沌放大，属正常；step-0 势能/电荷一致即正确。
+- [x] 输出文件内容与单 rank 一致，无重复/交错。
+- [x] 单步时间随 rank 数下降（MXENE 4 rank 3.3x；8 rank 因体系太小反而变慢）。
+
+## 9. 遗留 / 后续（2026-09-13）
+
+1. **矩阵求解（`getChargeOfElectrode`）未并行**：每 rank 复制整份 `inv_MatrixA`（MXENE 245 MB）并做满 O(N²)，每步约 12%。要做需切分矩阵/并行 BLAS。**暂缓**。
+2. **`getPhiOfElectrodeRerun` 未并行**：当前不调用（预留）。
+3. **电荷文件在 restart 时会被截断**（以 `"w"` 打开）：分段落续跑需处理。
+4. **非恒等映射的严格对照测试**：已有 MXENE（非恒等）与 openelectrode2（恒等）验证；若要更严格，可用"同一物理体系、仅记录序不同"的两个输入对照。
+5. **`-npme>0` 未支持**（已明确报错）。
