@@ -7,6 +7,7 @@
 
 - 目标：让修改版 GROMACS 4.6.7 的 GCD/CPM 恒电势算法支持 `-ntmpi N`（thread-MPI / DD）多 rank，且数值与单 rank 一致。
 - 现状：**多 rank 已可用且已与"初始代码"直接对照验证**（见 §12：同输入下 ntmpi4/ntmpi8 的电荷曲线与初始单 rank 相关 0.998+、能量差 0.15%）。
+- **GCD（恒电流）功能已加回**（见 §14）：`CPMVoltageMode` 取负（−1..−9）= GCD，形状复用 CPM 的 1..9；需 N+2 逆矩阵。
 - 只支持 `-npme 0`（分离 PME 节点会 fatal 报错）；`-pd` 也会 fatal。
 - 已知：初始代码启动时**必须**有 `MatrixA.bin`（当前代码已跳过它）——见 §12 的坑。
 
@@ -25,7 +26,10 @@
 ## 3. Git 历史（远端 `origin/main` = 最新）
 
 ```
-<docs: 本次会话结束时的最新提交，见文末 §13>
+7ebc1b1 Fix GCD charge sign: positive electrode carries +nowQset
+e554df9 Add GCD (constant-current) mode on the shared CPM waveform
+67aa439 gitignore: ignore exported conversation transcripts (docs/对话*.json)
+f658624 docs: record initial-code validation (10V_350K_7) and session summary
 a0cd618 CPM restart: write at step start so phase/window continue exactly
 03468b0 Add CPM restart-state file and append charge output on continuation
 8e57fcb docs: update parallelization plan and status with completed work
@@ -293,38 +297,51 @@ cannot be loaded, mission terminated.`）。当前代码已跳过它（只有 re
    电荷相关 0.999、能量差 0.15%；ntmpi4 1.85×。
 6. 文档：`gcd_cpm_parallelization.md` 已更新完成状态；本文补 §9–§13。
 
-**下一步候选**：① GCD（恒电流）功能加回（方案见 §14）；② `getChargeOfElectrode` 的
-matvec 并行化（每步 ~12%）；③ 生产切 `-ntmpi 4` 并更新 `run_cpm.sh`
-（去掉 `> out_charge.txt` 重定向）。
+**下一步候选**：① `getChargeOfElectrode` 的 matvec 并行化（每步 ~12%）；② 生产切
+`-ntmpi 4` 并更新 `run_cpm.sh`（去掉 `> out_charge.txt` 重定向）；③ GCD 多形状实测
+（正弦/方波/整流、带 `CycleStart/End` 的循环窗口）。
 
-## 14. GCD（恒电流）功能加回 — 方案（2026-09-13 讨论，未实现）
+## 14. GCD（恒电流）功能 — 已实现（2026-09-13）
 
-### 背景
-- **GCD** = galvanostatic charge–discharge（恒电流）；**CPM** = constant potential（恒电压）。
-- 代码/文件/变量都还叫 `gcd_*`（历史遗留），但当前**只用 CPM**：`CPMVoltageMode` 0–9 选电压波形，
-  恒电流（GCD）那部分被注释掉了（`gcd_cpm.c:497`、`900-906`、`939-940` 等）。
-- GCD 参数其实已在 `itpgcd.bin` 里：`tmpgcd`(P) 与 `GCDQ`(Q)，`GCDPstep=(int)(P/dt)`。
+### 模式选择（`CPMVoltageMode`，itpgcd.bin offset 12）
+- `>= 0`：CPM（恒压），0–9 原样不变。
+- `-1 .. -9`：GCD（恒电流），波形形状取 `|mode|`，与 CPM 共用同一张表：
+  1 方波(双极性)、2 三角(双极性)、3 正弦(双极性)、4 方波(正滤波)、5 三角(正滤波)、
+  6 正弦(正滤波)、7 恒定、8 绝对值三角、9 绝对值正弦。
+- 其它（含遗留的 1360）：走 CPM 默认"无限恒定"，保持向后兼容。
+- **原版单峰三角**（`0→Q→0`）= 模式 8 + 周期 2×（模式 8 每周期两个正峰，各占半周期）。
 
-### 两套公式对比
-| | CPM（当前） | GCD（旧） |
-|---|---|---|
-| 线性系统 | **N+1**：`M1=[[A,-1],[1ᵀ,0]]`（约束 Σq=0） | **N+2**：`M2=[[A,-Dᵀ],[D,0]]`（分别约束正/负极总电荷） |
-| 逆矩阵 | `inv_MatrixA_cc.bin`（`--build-m1`） | 需 **N+2 逆矩阵**（`--build-m2 --npos <Npos>`），当前数据里没有 |
-| RHS | `V_set − (PotReal+PotRec+Pot3dc)·potUnit` | `−(PotReal+PotRec[+Pot3dc])·potUnit`（不含 V_set） |
-| 额外未知量 | 第 N 个 = 0 | 第 N、N+1 个 = `∓nowQset/evscale`（`GCDQ`/`GCDPstep` 三角波） |
-| 电势输出 | ≈ 平均 `potElectrodeOut` | = 解的第 N/N+1 分量 |
+### 实现
+| 文件 | 内容 |
+|---|---|
+| `gcd_cpm.c` | 全局 `gcd_constant_current`/`gcd_nowQset`；`gcdWaveMultiplier()` 把 1..9 抽成**标量倍率**；`getChargeOfElectrode` 按模式取 `dim=N+1/N+2`，GCD 时 RHS 末两项 `±nowQset/evscale`，多算两行取 `Phiofelectrode_cc`。 |
+| `pme.c` | 读 `CPMVoltageMode` 后设 `gcd_constant_current=(mode<=-1&&mode>=-9)`；波形块后 GCD 覆盖：`gcd_nowQset=GCDQ*gcdWaveMultiplier(|mode|,...)` 并把 `UserSetCurvePot` 清零（等价于 RHS 去掉 `UserSetPot`，故 `getPhiOfElectrode` 不用改）；矩阵按模式定 `dim` 并**严格校验文件大小**；GCD 时**不覆盖** `Phiofelectrode_cc`。 |
+| `pme.h` / `gcd_cpm.h` | extern 与函数声明。 |
 
-### 改动点
-- `gcd_cpm.c getPhiOfElectrode`：GCD 分支用 `-(PotReal+PotRec[+Pot3dc])*potUnit`。
-- `gcd_cpm.c getChargeOfElectrode`：按模式选 `dim = N+1`/`N+2`；GCD 时设
-  `VectorB_ext[N]=-nowQset/evscale`、`[N+1]=+nowQset/evscale`，解出后
-  `Phiofelectrode_cc[0/1]=ElectrodeCharge_ext[N/N+1]`。
-- `pme.c`：按模式加载 N+2 矩阵（文件名可继续用 `-cpmmatrix`）。
-- 模式选择（推荐）：`CPMVoltageMode` 用一个保留值（如 `-1`）表示 GCD，≥0 仍是 CPM 波形（向后兼容）。
-- 并行：GCD 的 matvec 与 CPM 一样是每 rank 复制矩阵做全局求解，DD 下无需新通信。
+- **相位**复用 `index_potential`（每次求解 +1，且已在 `gcd_cpm_restart.dat` 里）→ GCD 断点续跑
+  和"中途换波形"（重生成 itpgcd + `-cpi`）免费可用。
+- **符号约定**：`UserSetPot>0` 组带 **`+nowQset`**（正 GCDQ → 该组带正电），与 CPM 一致。
+  原始代码是相反的（`-nowQset`），已修正（`7ebc1b1`）。
+- **矩阵**：GCD 需 N+2 逆矩阵，从原始 A 生成：
+  `python Generate_Inverse_Matrix.py MatrixA.bin --build-m2 --npos <正极记录数> out.bin`，
+  用 `-cpmmatrix` 指定。大小不符会 fatal（`pme.c` 严格校验，顺带能发现"N+2 文件被 CPM 误读"）。
 
-### 风险
-- `nowQset` 的推进频率（旧代码每次求解 `index_current++`）；`GCDPstep` 单位要确认。
-- 极性/单位（`evscale=0.069447`、`potUnit`）。
-- 需要生成 N+2 逆矩阵（`npos` 必须等于 itpgcd.bin 里正极记录数）。
-- 建议先单 rank 打通，再上 DD。
+### 用法
+```
+# itpgcd: --curve-mode -8 --gcdq <Q> --tmpgcd <周期 ps>
+mdrun_d -s run -deffnm run -ntmpi 4 -ntomp 1 -cpmmatrix <N+2 逆矩阵> ...
+```
+
+### 验证（2026-09-13）
+- **对原始 GCD 二进制**（openelectrode2，N+2，Q=10）：`mode=-8, tmpgcd=2P` 复刻原版单峰三角；
+  BulkOUT 前两步**逐位相同**，之后浮点混沌放大（相对差 ~1e-5）。
+- **电荷跟随波形**：`mode=-2, Q=10, 周期 200` → 正极组总电荷 `0→+10→0→−10→0`，与 `+nowQset`
+  逐点吻合（误差 ~1e-5），净电荷恒为 0。
+- **符号**：恒定 `mode=-7, Q=10` → 正极组 `+10`、负极组 `−10`，`ave_pos_pot` 同号。
+- **多 rank**：ntmpi 1/2/4 跑通；step 0 与单 rank 逐位相同，之后按并行 FFT 舍入混沌分叉。
+- **CPM 回归**：MXENE `mode=7`（N+1）正常；openelectrode2 的 N+2 文件在 CPM 下现在会明确报错
+  （原来被静默按 N+1 读）。
+
+### 输出
+- GCD 的 `BulkOUT.dat`：前 3 列 = bulk / ave_pos / ave_neg（`ave_*` 为解出的电极电位），
+  后两列 `set_pos/set_neg` 目前为 0（GCD 无设定电压）。
