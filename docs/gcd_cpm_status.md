@@ -16,7 +16,11 @@
 - 源码：`F:\WSL\GROMACS\gcd_cpm`（WSL 里 `/mnt/f/WSL/GROMACS/gcd_cpm`）。
 - 构建：`cd build && make -j16`（配置 `GMX_THREAD_MPI=ON` + `GMX_OPENMP=ON`）。
 - 二进制：`build/src/kernel/mdrun_d`（double precision）。
-- 电极逆矩阵工具：`build/src/tools/g_gcd_matrix_d`（见 §15）。
+- 电极矩阵工具（`build/src/tools/`）：
+  - `g_gcd_rawmatrix_d`：从 `.gro` 生成原始 A（`MatrixA.bin`）——见 §16。
+  - `g_gcd_matrix_d`：从 A 生成 N+1/N+2 逆矩阵——见 §15。
+  - `g_gcd_convert_d`：二进制↔文本——见 §16。
+- python 辅助脚本：`cpm_scripts/`（见 §16）。
 - 回归脚本：
   - `build/phase0/run_reg2.sh`（openelectrode2：单/多 rank 对比，单 rank 应与 `singleA.gro` 逐位一致）。
   - `build/phase0/ener.sh`（step-0 势能对比）。
@@ -27,6 +31,10 @@
 ## 3. Git 历史（远端 `origin/main` = 最新）
 
 ```
+41fc1ac g_gcd_rawmatrix: OpenMP + itptools fast math and dx cache
+10cbdef g_gcd_rawmatrix: use the project defaults and record validation
+884195a Add g_gcd_rawmatrix tool (raw electrode matrix A)
+3fbe1ac Add g_gcd_convert tool and cpm_scripts helper folder
 c5da949 Add g_gcd_matrix tool to build the CPM/GCD electrode inverse matrix
 c52ea41 docs: record GCD (constant-current) implementation and validation
 7ebc1b1 Fix GCD charge sign: positive electrode carries +nowQset
@@ -379,3 +387,49 @@ g_gcd_matrix_d -f MatrixA.bin -o invM2.bin        -m2 -control itpgcd.bin
   文件差 1e-7（float32 级）；MXENE `-m2` 跑 GCD，正极组 = `+Q`。
 - 与 `itptools getGCD` 的区别：后者不读 itpgcd、按对半切分组，且输出是 `[M2; M2^{-1}]`
   两矩阵叠放，不能直接当 `-cpmmatrix`。
+
+## 16. `g_gcd_rawmatrix` / `g_gcd_convert` / `cpm_scripts`（2026-09-13 新增）
+
+### `g_gcd_rawmatrix` — 原始电极矩阵 A（itptools `matrix` 的移植）
+从 `.gro`（前 N 个原子）用 Ewald 核（实空间 erfc 差 + 自能 + 可选 3DC slab + 显式 k 空间和）
+算出 N×N 的 A，写 row-major float32（`MatrixA.bin`），即 `g_gcd_matrix` 的输入。
+
+```
+g_gcd_rawmatrix_d -f start.gro -n 7840 -o MatrixA.bin -k 28 38 280
+```
+
+| 选项 | 默认 | 说明 |
+|---|---|---|
+| `-f` | | 输入 `.gro`（坐标+盒子） |
+| `-n` | | 电极原子数（前 N 个原子） |
+| `-o` | `MatrixA.bin` | 输出原始矩阵 |
+| `-cutoff` | 1.2 | 实空间 Coulomb 截断 (nm) |
+| `-ewald` | **3.0967** | Ewald 系数 (Å⁻¹)。**项目用 3.0967**；itptools 内置默认是 0.2602844，别用错 |
+| `-eta` | 1.979 | 高斯宽度参数 (Å⁻¹) |
+| `-k` | 1 1 1 | k 空间网格（生产必须给，如 `28 38 280`） |
+| `-3dc` | 1 | 3DC slab 修正（itptools 默认开） |
+| `-txt` | | 额外输出文本 |
+
+- **项目实际命令**（见 `data/MXENE/code.txt`、`data/test/MXENE/Generate_System.txt`）：
+  `itptools matrix -s / -f start.gro -n 7840 -k [28,38,280] -ewald 3.0967 -binary 1 -conbine 0`
+  （`-s /` 表示不用 tpr，所以不需要 `gmx`）。
+- **验证**：用上述参数，openelectrode2 与 MXENE `10V_350K_7` 的输出与 legacy `MatrixA.bin`
+  **逐位相同**（max diff = 0）。
+- **性能**：OpenMP 并行 + itptools 的 `fast_cos/fast_erfc`（256 项正弦表）+ dx 缓存；
+  MXENE（N=7840, k=28×38×280）16 线程约 **2.5 分钟**（最初单线程要 ~32 分钟）。
+  注意：共享的 tools 编译循环不带 OpenMP 编译标志，本工具在 `CMakeLists.txt` 里单独加了
+  `${OpenMP_C_FLAGS}`。
+- 代码：`src/tools/g_gcd_rawmatrix.c`。
+
+### `g_gcd_convert` — 二进制↔文本
+```
+g_gcd_convert_d -f MatrixA.bin -o MatrixA.txt -to-text [-nrow R] [-ncol C]
+g_gcd_convert_d -f MatrixA.txt -o MatrixA.bin -to-bin
+```
+itptools `cvtBinaryToText` / `cvtTextToBinary` 的等价物。`bin→txt→bin` 逐字节相同。
+
+### `cpm_scripts/` — python 辅助脚本（英文注释）
+`Generate_Itpgcd_Bin.py`（生成 `itpgcd.bin`）、`itpgcd_bin_to_txt.py`、
+`Extract_Electrode_Charges.py`、`Extract_Electrode_Charges_All_2.py`、
+`Memristor_Analysis.py`、`Generate_Inverse_Matrix.py`（参考用，已被 `g_gcd_matrix` 取代），
+附英文 `README.md`（含"记录序≠原子序"的坑）。
