@@ -156,6 +156,7 @@ buffer 里拿到的是被重置后的中性电极电荷 → 实空间 Coulomb �
 | `-cpmmatrix2` | `MatrixA.bin` | 另一个矩阵，仅 rerun helper 用（正常不加载） |
 | `-cpmvoltage` | `BulkOUT.dat` | 电压/电势输出文件 |
 | `-cpmcharge`  | `out_charge.txt` | 电极电荷输出文件 |
+| `-cpmrestart` | `gcd_cpm_restart.dat` | 断点续跑状态文件（波形相位/计数） |
 
 示例：
 ```
@@ -169,10 +170,10 @@ mdrun_d -s run -deffnm run -ntmpi 4 -ntomp 1 \
   现在默认直接写入 `out_charge.txt`（每次 `OutQfreq` 一行，仅 master rank）。
 - 因此**不要再**把 stdout 重定向到 `out_charge.txt`（会与 mdrun 自己的写句柄冲突）；
   启动信息（`P=...`、GCD Parameters）仍走 stdout，可重定向到别的文件。
-- 电荷文件每次运行以 `w` 打开（等价于原来的 `>` 截断）；`BulkOUT.dat` 仍以 `a` 追加。
+- 电荷文件：fresh run（step 0）以 `w` 截断；**续跑（step>0）以 `a` 追加**，保留重启前的历史。
 
 实现位置：`gcd_cpm.c`（全局名 + 默认值）、`force.c`（控制文件/电荷文件）、
-`pme.c`（控制文件/矩阵/电压文件）、`kernel/mdrun.c`（选项定义与解析）。
+`pme.c`（控制文件/矩阵/电压文件/续跑状态）、`kernel/mdrun.c`（选项定义与解析）。
 
 **电压文件列名**：`-cpmvoltage` 文件在为空时写入一次表头（以 `#` 开头，`np.loadtxt`
 会自动跳过，`Memristor_Analysis.py` 不受影响），列依次为：
@@ -183,3 +184,26 @@ mdrun_d -s run -deffnm run -ntmpi 4 -ntomp 1 \
 
 即：体相电位、正极平均电位、负极平均电位、正极设定电位、负极设定电位。
 文件以 `a+` 打开，续跑追加时不会重复写表头。
+
+## 11. 断点续跑（`-cpmrestart`，2026-09-13 新增）
+
+**问题**：CPM 的电压波形相位 `index_potential`（`pme.c`）**不在 GROMACS 的 cpt 里**。
+`-cpi` 续跑时它会从 0 重来 → 正弦/方波/三角等循环协议**从头重放**，续跑结果是错的。
+GCD 将来的电流斜坡 `index_current` 同理。
+
+**方案**：一个专用状态文件（默认 `gcd_cpm_restart.dat`，`-cpmrestart` 可改），与 `run.cpt` 独立。
+文本格式一行：
+
+```
+GCDRESTART <version> <step> <index_potential> <ncount> <ncountCalPot> <externBulkPot> <externAvePosPot> <externAveNegPot> <PosUserSetOutputAve> <NegUserSetOutputAve>
+```
+
+- **写**：每个输出边界（`bOutputPot`，每 `freqOut` 步，master rank）写一次（此时计数/累积量刚清零）。
+- **读**：`gmx_pme_do` 的 `bFirst` 块，**仅当 `step>0`（续跑）**时读取；fresh run（step 0）
+  忽略可能残留的旧文件。若 cpt 步数比文件新，`index_potential` 按
+  `(current_step - file_step)/freqCal` 推进，保证波形相位连续。
+- **实测**：100 步 → `-cpi` 续到 299 步，`set_pos_pot` 连续（0.002812 → 0.003471 → …），
+  电荷文件 5→15 行（追加）、电压表头不重复；fresh run 在旧目录里正确忽略残留文件。
+
+**已知小限制**：累积量（`externBulkPot` 等）在输出边界才落盘，若 cpt 落在两个输出之间，
+续跑后第一个输出窗口的均值会有轻微偏差（≤`freqOut` 步）。波形相位不受影响。

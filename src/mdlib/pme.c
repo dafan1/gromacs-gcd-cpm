@@ -4201,12 +4201,14 @@ int gmx_pme_do(gmx_pme_t pme,
 	 */
 	/*  User input parameters */
 	/* [config] GCD/CPM file names, set from mdrun command-line options
-	 * (-cpmcontrol / -cpmmatrix / -cpmmatrix2 / -cpmvoltage); defined in
-	 * gcd_cpm.c. */
+	 * (-cpmcontrol / -cpmmatrix / -cpmmatrix2 / -cpmvoltage / -cpmrestart);
+	 * defined in gcd_cpm.c. */
 	extern char *gcd_control_file;
 	extern char *gcd_matrix_file;
 	extern char *gcd_matrix2_file;
 	extern char *gcd_voltage_file;
+	extern char *gcd_restart_file;
+	extern GMX_GCD_THREAD_LOCAL gmx_large_int_t gcd_current_step;
 	FILE        *GCDparameters;
     FILE        *getMatrixA;
 	static GMX_GCD_THREAD_LOCAL real *UserSelectPosition, *potElectrodeOut,*potElectrodeRealOut,*potElectrodeRecOut, *UserSetPot, *UserSetCurvePot;  /* potReal and potRec output buffers */
@@ -4554,6 +4556,56 @@ int gmx_pme_do(gmx_pme_t pme,
 								  (double)UserSelectPosition[3 * rec], (double)UserSelectPosition[3 * rec + 1], (double)UserSelectPosition[3 * rec + 2]);
 					}
 				}
+			}
+		}
+
+		/* [restart] Restore the CPM cycling state from the dedicated restart
+		 * file (if present). index_potential drives the UserSetCurvePot
+		 * waveform and is NOT part of the GROMACS checkpoint; without this a
+		 * continuation would restart the applied-voltage protocol from phase
+		 * 0. If the checkpoint step is newer than the restart file, advance
+		 * the phase by the number of charge solves in between (one solve per
+		 * freqCal steps). Only done for a continuation (step > 0); on a fresh
+		 * run (step == 0) any stale file is ignored and will be overwritten. */
+		if (gcd_current_step > 0)
+		{
+			FILE *fres = fopen(gcd_restart_file, "r");
+			if (fres != NULL)
+			{
+				char      magic[16] = "";
+				int       version = 0;
+				long long fstep = 0;
+				int       f_index_potential = 0, f_ncount = 0, f_ncountCalPot = 0;
+				double    f_eb = 0, f_eap = 0, f_ean = 0, f_pso = 0, f_nso = 0;
+				if (fscanf(fres, "%15s %d %lld %d %d %d %lf %lf %lf %lf %lf",
+						   magic, &version, &fstep,
+						   &f_index_potential, &f_ncount, &f_ncountCalPot,
+						   &f_eb, &f_eap, &f_ean, &f_pso, &f_nso) == 11
+					&& strcmp(magic, "GCDRESTART") == 0 && version == 1)
+				{
+					index_potential     = f_index_potential;
+					ncount              = f_ncount;
+					ncountCalPot        = f_ncountCalPot;
+					externBulkPot       = f_eb;
+					externAvePosPot     = f_eap;
+					externAveNegPot     = f_ean;
+					PosUserSetOutputAve = f_pso;
+					NegUserSetOutputAve = f_nso;
+					if (gcd_current_step > (gmx_large_int_t)fstep && freqCal > 0)
+					{
+						index_potential += (int)((gcd_current_step - (gmx_large_int_t)fstep) / freqCal);
+					}
+					if (MASTER(cr))
+					{
+						printf("GCD/CPM: restart state loaded from '%s' (file step %lld, current step %lld, index_potential %d)\n",
+							   gcd_restart_file, fstep, (long long)gcd_current_step, index_potential);
+					}
+				}
+				else if (MASTER(cr))
+				{
+					printf("NOTE: GCD/CPM restart file '%s' has an unknown format, ignored.\n", gcd_restart_file);
+				}
+				fclose(fres);
 			}
 		}
 
@@ -5445,6 +5497,25 @@ int gmx_pme_do(gmx_pme_t pme,
 
 		ncountCalPot = 0;
 		bOutputPot = 0;
+
+		/* [restart] Persist the CPM state at this clean output boundary.
+		 * index_potential drives the UserSetCurvePot waveform and is NOT part
+		 * of the GROMACS checkpoint, so a continuation would otherwise restart
+		 * the applied-voltage protocol from phase 0. The counters/accumulators
+		 * have just been reset (zero) and are stored for completeness. */
+		if (MASTER(cr))
+		{
+			FILE *fres = fopen(gcd_restart_file, "w");
+			if (fres != NULL)
+			{
+				fprintf(fres, "GCDRESTART 1 %lld %d %d %d %.17g %.17g %.17g %.17g %.17g\n",
+						(long long)gcd_current_step,
+						index_potential, ncount, ncountCalPot,
+						externBulkPot, externAvePosPot, externAveNegPot,
+						PosUserSetOutputAve, NegUserSetOutputAve);
+				fclose(fres);
+			}
+		}
 	}
 	/* main function done */
 	

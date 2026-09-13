@@ -10,6 +10,7 @@
  *   -cpmmatrix2 <file>   MatrixA.bin (only used by the rerun helper)
  *   -cpmvoltage <file>   BulkOUT.dat
  *   -cpmcharge  <file>   out_charge.txt
+ *   -cpmrestart <file>   gcd_cpm_restart.dat
  * The values are set once in mdrun's main() before the MD loop starts.
  */
 char *gcd_control_file = "itpgcd.bin";
@@ -17,6 +18,14 @@ char *gcd_matrix_file  = "inv_MatrixA_cc.bin";
 char *gcd_matrix2_file = "MatrixA.bin";
 char *gcd_voltage_file = "BulkOUT.dat";
 char *gcd_charge_file  = "out_charge.txt";
+char *gcd_restart_file = "gcd_cpm_restart.dat";
+
+/*
+ * [restart] Current global MD step, updated by force.c at the start of every
+ * force call so that the CPM code in pme.c (which has no step argument) can
+ * stamp/validate the restart file.
+ */
+GMX_GCD_THREAD_LOCAL gmx_large_int_t gcd_current_step = 0;
 
 /*
  * [parallel] Electrode-index <-> atom-index mapping.

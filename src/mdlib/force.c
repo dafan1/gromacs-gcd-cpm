@@ -71,6 +71,8 @@
  * (-cpmcontrol / -cpmcharge); defined in gcd_cpm.c. */
 extern char *gcd_control_file;
 extern char *gcd_charge_file;
+extern char *gcd_restart_file;
+extern GMX_GCD_THREAD_LOCAL gmx_large_int_t gcd_current_step;
 
 /* Three global variables for 3DC correction.
  * [parallel] Per-rank state (see include/pme.h). The original shared
@@ -564,6 +566,9 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 		FILE        *GCDparameters;
         real tmpgcd;
         int trashgcd[99];
+		/* [restart] Publish the current global step for pme.c (used by the
+		 * CPM restart file). */
+		gcd_current_step = step;
 		if(bFirst)
 		{
 			if((GCDparameters = fopen(gcd_control_file,"rb")) == NULL)
@@ -623,12 +628,17 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			}
 			ElectrodeQ = calloc(NelectrodeAtom, sizeof(real));
 			ElectrodeQ_avg = calloc(NelectrodeAtom, sizeof(real));
-			/* [config] Open the electrode-charge output file (master rank
-			 * only). Written to gcd_charge_file instead of stdout; the
-			 * previous behaviour was to printf the charge line. */
+			/* [config][restart] Open the electrode-charge output file (master
+			 * rank only). Written to gcd_charge_file instead of stdout.
+			 * [restart] When the run continues from a checkpoint (step > 0)
+			 * the existing file is APPENDED to, so the pre-restart charge
+			 * history is kept; a fresh run (step == 0) truncates it. The
+			 * original fixed "w" mode is kept for reference:
+			 *   GCDChargeOut = fopen(gcd_charge_file, "w");
+			 */
 			if (MASTER(cr))
 			{
-				GCDChargeOut = fopen(gcd_charge_file, "w");
+				GCDChargeOut = fopen(gcd_charge_file, (step > 0) ? "a" : "w");
 				if (GCDChargeOut == NULL)
 				{
 					printf("NOTE: cannot open GCD charge output file '%s', writing charges to stdout.\n", gcd_charge_file);
