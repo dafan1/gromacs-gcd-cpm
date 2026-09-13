@@ -28,6 +28,17 @@ char *gcd_restart_file = "gcd_cpm_restart.dat";
 GMX_GCD_THREAD_LOCAL gmx_large_int_t gcd_current_step = 0;
 
 /*
+ * [GCD] Constant-current mode state.
+ *   gcd_constant_current : 1 when CPMVoltageMode is negative (GCD), else 0.
+ *                          Set once in pme.c when itpgcd.bin is read.
+ *   gcd_nowQset          : target electrode charge for the current solve step,
+ *                          evaluated from the shared waveform in pme.c.
+ * Both are per-rank (thread-local) like the rest of the GCD state.
+ */
+GMX_GCD_THREAD_LOCAL int  gcd_constant_current = 0;
+GMX_GCD_THREAD_LOCAL real gcd_nowQset = 0.0;
+
+/*
  * [parallel] Electrode-index <-> atom-index mapping.
  *
  * The electrode sites (records) are indexed 0..NUserSelectGrid-1, while their
@@ -822,6 +833,86 @@ void force_callzDD(gmx_pme_t pme, rvec *xpp, rvec *fpp, real *qpp, int homenr, i
 	}
 }
 
+/* gcdWaveMultiplier
+ * [GCD] Scalar waveform multiplier, shared by the CPM voltage waveform and the
+ * GCD charge/current waveform. It reproduces the shapes of the CPMVoltageMode
+ * 1..9 blocks in pme.c, but as a single scalar so that the same shape can drive
+ * either UserSetPot (CPM) or GCDQ (GCD).
+ *
+ *   waveMode : shape index 1..9 (pme.c passes |CPMVoltageMode|)
+ *   cycleStart, cycleEnd : cycle window as fractions of the period
+ *   index_potential : charge-solve step counter (phase)
+ *   period : GCDPstep (number of charge-solve steps per period)
+ *
+ * Returns 0 outside the cycle window (when cycleEnd > 0).
+ */
+real gcdWaveMultiplier(int waveMode, real cycleStart, real cycleEnd, int index_potential, int period)
+{
+	real pct, d, mult;
+
+	if (period <= 0)
+	{
+		return 1.0;
+	}
+	pct = cycleStart + (real)index_potential / (real)period;
+	if (pct > cycleEnd && cycleEnd > 0.0)
+	{
+		return 0.0;
+	}
+	d = pct - floor(pct);
+
+	mult = 1.0;
+	switch (waveMode)
+	{
+		case 1: /* square, bipolar */
+			mult = (d < 0.5) ? 1.0 : -1.0;
+			break;
+		case 2: /* triangle, bipolar: 0 -> +1 -> -1 -> 0 */
+			if (d < 0.25)
+				mult = 4.0 * d;
+			else if (d < 0.75)
+				mult = 1.0 - 4.0 * (d - 0.25);
+			else
+				mult = -1.0 + 4.0 * (d - 0.75);
+			break;
+		case 3: /* sine, bipolar */
+			mult = sin(2.0 * M_PI * d);
+			break;
+		case 4: /* square, positive half only */
+			mult = (d < 0.5) ? 1.0 : 0.0;
+			break;
+		case 5: /* triangle, positive half then rest */
+			if (d < 0.25)
+				mult = 4.0 * d;
+			else if (d < 0.5)
+				mult = 1.0 - 4.0 * (d - 0.25);
+			else
+				mult = 0.0;
+			break;
+		case 6: /* sine, positive half then rest */
+			mult = (d < 0.5) ? sin(2.0 * M_PI * d) : 0.0;
+			break;
+		case 7: /* constant until the end of the cycle window */
+			mult = 1.0;
+			break;
+		case 8: /* rectified triangle: two positive humps */
+			if (d < 0.25)
+				mult = 4.0 * d;
+			else if (d < 0.75)
+				mult = fabs(1.0 - 4.0 * (d - 0.25));
+			else
+				mult = fabs(-1.0 + 4.0 * (d - 0.75));
+			break;
+		case 9: /* rectified sine */
+			mult = fabs(sin(2.0 * M_PI * d));
+			break;
+		default: /* 0 / unknown: unlimited constant */
+			mult = 1.0;
+			break;
+	}
+	return mult;
+}
+
 /* getChargeOfElectrode
  * Constant-potential solve: obtain the induced electrode charges from the
  * external driving potential using the pre-computed inverse interaction matrix.
@@ -858,7 +949,11 @@ void getChargeOfElectrode(gmx_pme_t pme, int NUserSelectGrid, float *inv_MatrixA
 	static GMX_GCD_THREAD_LOCAL double *ElectrodeCharge_ext;   
     static GMX_GCD_THREAD_LOCAL double *VectorB_ext;           
 	/* System size: NUserSelectGrid electrode sites plus one constraint unknown. */
-	int dim = NUserSelectGrid + 1;
+	// int dim = NUserSelectGrid + 1;
+	/* [GCD] Constant current (GCD) uses two constraint unknowns (one per
+	 * electrode group), i.e. an N+2 system; constant potential (CPM) keeps
+	 * the original N+1 system. */
+	int dim = NUserSelectGrid + (gcd_constant_current ? 2 : 1);
 	if (bFirst)
 	{
 		// ElectrodeCharge = CreateVector2Double(NUserSelectGrid);
@@ -903,7 +998,22 @@ void getChargeOfElectrode(gmx_pme_t pme, int NUserSelectGrid, float *inv_MatrixA
     {
         VectorB_ext[i] = externElectrodePot[i];
     }
-    VectorB_ext[NUserSelectGrid] = 0.0;
+    // VectorB_ext[NUserSelectGrid] = 0.0;
+	/* [GCD] For constant current the last two right-hand-side entries are the
+	 * target electrode charges of the positive/negative electrode groups,
+	 * exactly as in the original formulation kept commented above:
+	 *   VectorBplus2[N]   = -nowQset / evscale;
+	 *   VectorBplus2[N+1] = +nowQset / evscale;
+	 * For constant potential only the single constraint entry is zero. */
+	if (gcd_constant_current)
+	{
+		VectorB_ext[NUserSelectGrid]     = -gcd_nowQset / evscale;
+		VectorB_ext[NUserSelectGrid + 1] =  gcd_nowQset / evscale;
+	}
+	else
+	{
+		VectorB_ext[NUserSelectGrid] = 0.0;
+	}
 
 	// add nowQ
 	// nowQset = index_current % GCDPstep;
@@ -934,13 +1044,26 @@ void getChargeOfElectrode(gmx_pme_t pme, int NUserSelectGrid, float *inv_MatrixA
 	/* Matrix-vector product Q = inv_MatrixA * V_extern.
 	 * Only the first NUserSelectGrid components are electrode charges.
 	 */
-    for (i = 0; i < NUserSelectGrid; i++)   
+	// for (i = 0; i < NUserSelectGrid; i++)
+	/* [GCD] CPM only needs the first NUserSelectGrid rows (the electrode
+	 * charges). GCD also needs the two extra rows, which hold the solved
+	 * electrode potentials that are reported as output. */
+	int nrow = gcd_constant_current ? dim : NUserSelectGrid;
+    for (i = 0; i < nrow; i++)
     {
         for (ii = 0; ii < dim; ii++)
         {
             ElectrodeCharge_ext[i] += inv_MatrixA[i * dim + ii] * VectorB_ext[ii];
         }
     }
+
+	/* [GCD] The two extra unknowns are the solved electrode potentials. The
+	 * original assignment is kept commented just below. */
+	if (gcd_constant_current)
+	{
+		Phiofelectrode_cc[0] = ElectrodeCharge_ext[NUserSelectGrid];
+		Phiofelectrode_cc[1] = ElectrodeCharge_ext[NUserSelectGrid + 1];
+	}
 
 
 

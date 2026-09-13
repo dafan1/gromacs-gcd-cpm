@@ -4279,6 +4279,12 @@ int gmx_pme_do(gmx_pme_t pme,
         fread(&CycleEndIntPosition,sizeof(int),1,GCDparameters);
         fread(&CPMVoltageMode,sizeof(int),1,GCDparameters);
 
+        /* [GCD] A negative CPMVoltageMode selects constant current (GCD); the
+         * magnitude (1..9) selects the waveform shape shared with CPM. Values
+         * >= 0 keep the original constant-potential behaviour, including the
+         * legacy/unknown modes that fall through to "unlimited constant". */
+        gcd_constant_current = (CPMVoltageMode <= -1 && CPMVoltageMode >= -9);
+
         CycleStartPosition = (real)CycleStartIntPosition/(real)CycleDivision;
         CycleEndPosition = (real)CycleEndIntPosition/(real)CycleDivision;
 
@@ -4395,7 +4401,10 @@ int gmx_pme_do(gmx_pme_t pme,
         //     }		
         // }
 
-        int dim = NUserSelectGrid + 1;          
+        // int dim = NUserSelectGrid + 1;
+        /* [GCD] Constant potential (CPM) uses the N+1 system, constant current
+         * (GCD) the N+2 system. The matrix file must match this size. */
+        int dim = NUserSelectGrid + (gcd_constant_current ? 2 : 1);
 
         inv_MatrixA = CreateVector2Float(dim * dim);
 
@@ -4426,6 +4435,25 @@ int gmx_pme_do(gmx_pme_t pme,
 			{
 				gmx_fatal(FARGS, "GCD/CPM: %s cannot be loaded.", gcd_matrix_file);
 			}
+			/* [GCD] Reject a matrix whose size does not match the selected
+			 * system (CPM: N+1, GCD: N+2). This also catches a stale/legacy
+			 * file, e.g. an N+2 matrix used for a CPM run. */
+			{
+				long fsize;
+				long expected = (long)dim * (long)dim * (long)sizeof(float);
+				fseek(getMatrixA, 0, SEEK_END);
+				fsize = ftell(getMatrixA);
+				fseek(getMatrixA, 0, SEEK_SET);
+				if (fsize != expected)
+				{
+					gmx_fatal(FARGS,
+							  "GCD/CPM: matrix file '%s' has %ld bytes, but %s requires %ld bytes (%d x %d floats). Regenerate the %s matrix or pass the correct one with -cpmmatrix.",
+							  gcd_matrix_file, fsize,
+							  gcd_constant_current ? "constant current (N+2)" : "constant potential (N+1)",
+							  expected, dim, dim,
+							  gcd_constant_current ? "N+2" : "N+1");
+				}
+			}
 			nread = fread(tmpM, sizeof(float), (size_t)dim * dim, getMatrixA);
 			fclose(getMatrixA);
 			if (nread != (size_t)dim * dim)
@@ -4433,13 +4461,15 @@ int gmx_pme_do(gmx_pme_t pme,
 				gmx_fatal(FARGS, "GCD/CPM: %s is too short.", gcd_matrix_file);
 			}
 			/* The file is stored row-major in record order; permute it into the
-			 * electrode-ID order used by the solver. */
+			 * electrode-ID order used by the solver. For the two extra
+			 * constraint rows (GCD), UserElectrodeID[N]=N and [N+1]=N+1 were
+			 * set above, so UserElectrodeID[idx] is valid for all idx < dim. */
 			for (idx = 0; idx < dim; idx++)
 			{
-				ElectrodeIDtempi = (idx < NUserSelectGrid) ? UserElectrodeID[idx] : (dim - 1);
+				ElectrodeIDtempi = (idx < NUserSelectGrid) ? UserElectrodeID[idx] : idx;
 				for (index = 0; index < dim; index++)
 				{
-					ElectrodeIDtempj = (index < NUserSelectGrid) ? UserElectrodeID[index] : (dim - 1);
+					ElectrodeIDtempj = (index < NUserSelectGrid) ? UserElectrodeID[index] : index;
 					inv_MatrixA[ElectrodeIDtempi * dim + ElectrodeIDtempj] = tmpM[idx * dim + index];
 				}
 			}
@@ -5283,6 +5313,22 @@ int gmx_pme_do(gmx_pme_t pme,
             }
         }
 
+        /* [GCD] Constant-current override.
+         * The block above computes the *voltage* waveform from UserSetPot. For
+         * GCD the same shape drives the target electrode charge instead, and
+         * the voltage waveform must be zero so that getPhiOfElectrode uses
+         *   externElectrodePot = -(PotReal + PotRec [+ Pot3dc]) * potUnit.
+         * gcdWaveMultiplier() evaluates the shared shape as a scalar, so CPM
+         * and GCD use exactly the same waveform definitions. */
+        if (gcd_constant_current)
+        {
+            real gcd_wave_mult = gcdWaveMultiplier(-CPMVoltageMode, CycleStartPosition, CycleEndPosition, index_potential, GCDPstep);
+            gcd_nowQset = GCDQ * gcd_wave_mult;
+            for (idx=0; idx<NUserSelectGrid; idx++)
+            {
+                UserSetCurvePot[idx] = 0.0;
+            }
+        }
 
         
         // printf("Calculating electrode potential and charge...\n");
@@ -5393,8 +5439,17 @@ int gmx_pme_do(gmx_pme_t pme,
          * (Phiofelectrode_cc[1]); Pos/NegUserSetOutput hold the corresponding
          * averages of the prescribed waveform.
          */
-        Phiofelectrode_cc[0] = (idxPos > 0) ? accumPos / idxPos : 0.0;
-        Phiofelectrode_cc[1] = (idxNeg > 0) ? accumNeg / idxNeg : 0.0;
+        // Phiofelectrode_cc[0] = (idxPos > 0) ? accumPos / idxPos : 0.0;
+        // Phiofelectrode_cc[1] = (idxNeg > 0) ? accumNeg / idxNeg : 0.0;
+        /* [GCD] For constant current Phiofelectrode_cc already holds the
+         * electrode potentials solved by getChargeOfElectrode(); do NOT
+         * overwrite them with the average of potElectrodeOut (which is the
+         * electrolyte-side reaction potential, not the electrode potential). */
+        if (!gcd_constant_current)
+        {
+            Phiofelectrode_cc[0] = (idxPos > 0) ? accumPos / idxPos : 0.0;
+            Phiofelectrode_cc[1] = (idxNeg > 0) ? accumNeg / idxNeg : 0.0;
+        }
         PosUserSetOutput = (idxPos > 0) ? accumPosUserSet / idxPos : 0.0;
         NegUserSetOutput = (idxNeg > 0) ? accumNegUserSet / idxNeg : 0.0;
 

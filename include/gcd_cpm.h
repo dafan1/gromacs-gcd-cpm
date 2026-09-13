@@ -59,6 +59,13 @@ extern void force_callzDD(gmx_pme_t pme, rvec *xpp, rvec *fpp, real *qpp, int ho
 
 extern void getChargeOfElectrode(gmx_pme_t pme, int NUserSelectGrid, float  *inv_MatrixA, real *externElectrodePot, double *externElectrodeCharge, real *chargeA, real *Phiofelectrode_cc);
 
+/* [GCD] Scalar waveform multiplier shared by the CPM (voltage) and GCD
+ * (charge/current) waveforms. waveMode is the shape index 1..9 (the absolute
+ * value of CPMVoltageMode); cycleStart/cycleEnd are the cycle-window fractions
+ * and period is GCDPstep. Returns the factor the base amplitude (UserSetPot for
+ * CPM, GCDQ for GCD) is multiplied by, or 0 outside the cycle window. */
+extern real gcdWaveMultiplier(int waveMode, real cycleStart, real cycleEnd, int index_potential, int period);
+
 
 extern void force_callz(gmx_pme_t pme, real *grid, pme_atomcomm_t *atc, real rcutoff, matrix box, real ewaldcoeff, int NUserSelectGrid, 
 						real *UserSelectPosition, real *UserSetPot, real *externElectrodePot, real *externElectrodeReal, real *externElectrodeRec, real *chargeA);

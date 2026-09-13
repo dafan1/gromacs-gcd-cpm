@@ -70,6 +70,13 @@ extern GMX_GCD_THREAD_LOCAL real ONE_4pi_eps;
 extern GMX_GCD_THREAD_LOCAL int  ThreedOrThreedc;
 extern GMX_GCD_THREAD_LOCAL int GCDPstep;
 extern GMX_GCD_THREAD_LOCAL real GCDQ;
+/* [GCD] Constant-current (GCD) mode switch and the current target charge for
+ * this charge-solve step. Both are per-rank. gcd_constant_current is set in
+ * pme.c from the sign of CPMVoltageMode (negative = GCD); gcd_nowQset is the
+ * scalar charge waveform evaluated in pme.c and consumed by
+ * getChargeOfElectrode(). */
+extern GMX_GCD_THREAD_LOCAL int  gcd_constant_current;
+extern GMX_GCD_THREAD_LOCAL real gcd_nowQset;
 
 typedef real *splinevec[DIM];
 
