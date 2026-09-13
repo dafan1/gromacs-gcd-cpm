@@ -16,6 +16,7 @@
 - 源码：`F:\WSL\GROMACS\gcd_cpm`（WSL 里 `/mnt/f/WSL/GROMACS/gcd_cpm`）。
 - 构建：`cd build && make -j16`（配置 `GMX_THREAD_MPI=ON` + `GMX_OPENMP=ON`）。
 - 二进制：`build/src/kernel/mdrun_d`（double precision）。
+- 电极逆矩阵工具：`build/src/tools/g_gcd_matrix_d`（见 §15）。
 - 回归脚本：
   - `build/phase0/run_reg2.sh`（openelectrode2：单/多 rank 对比，单 rank 应与 `singleA.gro` 逐位一致）。
   - `build/phase0/ener.sh`（step-0 势能对比）。
@@ -26,6 +27,8 @@
 ## 3. Git 历史（远端 `origin/main` = 最新）
 
 ```
+c5da949 Add g_gcd_matrix tool to build the CPM/GCD electrode inverse matrix
+c52ea41 docs: record GCD (constant-current) implementation and validation
 7ebc1b1 Fix GCD charge sign: positive electrode carries +nowQset
 e554df9 Add GCD (constant-current) mode on the shared CPM waveform
 67aa439 gitignore: ignore exported conversation transcripts (docs/对话*.json)
@@ -322,9 +325,8 @@ cannot be loaded, mission terminated.`）。当前代码已跳过它（只有 re
   和"中途换波形"（重生成 itpgcd + `-cpi`）免费可用。
 - **符号约定**：`UserSetPot>0` 组带 **`+nowQset`**（正 GCDQ → 该组带正电），与 CPM 一致。
   原始代码是相反的（`-nowQset`），已修正（`7ebc1b1`）。
-- **矩阵**：GCD 需 N+2 逆矩阵，从原始 A 生成：
-  `python Generate_Inverse_Matrix.py MatrixA.bin --build-m2 --npos <正极记录数> out.bin`，
-  用 `-cpmmatrix` 指定。大小不符会 fatal（`pme.c` 严格校验，顺带能发现"N+2 文件被 CPM 误读"）。
+- **矩阵**：GCD 需 N+2 逆矩阵，用 §15 的 `g_gcd_matrix -m2` 生成，`-cpmmatrix` 指定。
+  大小不符会 fatal（`pme.c` 严格校验，顺带能发现"N+2 文件被 CPM 误读"）。
 
 ### 用法
 ```
@@ -345,3 +347,35 @@ mdrun_d -s run -deffnm run -ntmpi 4 -ntomp 1 -cpmmatrix <N+2 逆矩阵> ...
 ### 输出
 - GCD 的 `BulkOUT.dat`：前 3 列 = bulk / ave_pos / ave_neg（`ave_*` 为解出的电极电位），
   后两列 `set_pos/set_neg` 目前为 0（GCD 无设定电压）。
+- **`out_charge.txt` 是"记录序"（record order），不是原子序**：`force.c` 里
+  `ElectrodeQ[rec] = md->chargeA[atom_of_record(rec)]`（`force.c:804-812`）。分析电荷时
+  要按 itpgcd 的记录顺序（`Extract_Electrode_Charges*.py` 即如此）。
+
+## 15. `g_gcd_matrix` — 电极逆矩阵生成工具（2026-09-13 新增）
+
+独立的 GROMACS 命令，从原始电极相互作用矩阵 A（`MatrixA.bin`，N×N float32）生成
+模拟需要的逆矩阵，不再依赖 python/itptools。
+
+```
+g_gcd_matrix_d -f MatrixA.bin -o inv_MatrixA_cc.bin -m1
+g_gcd_matrix_d -f MatrixA.bin -o invM2.bin        -m2 -control itpgcd.bin
+```
+
+| 选项 | 默认 | 作用 |
+|---|---|---|
+| `-f` | `MatrixA.bin` | 输入原始 A（N×N float32） |
+| `-o` | `inv_MatrixA_cc.bin` | 输出逆矩阵（row-major float32） |
+| `-m1` | | 常规 CPM 的 **N+1** 逆矩阵 `M1=[[A,-1],[1ᵀ,0]]` |
+| `-m2` | | GCD 的 **N+2** 逆矩阵 `M2=[[A,-Dᵀ],[D,0]]` |
+| `-control` | `itpgcd.bin` | `-m2` 用：读 `NUserSelectGrid` 和极性 |
+
+- **极性**：`-m2` 从 itpgcd.bin 读 `UserSetPot` 符号 + `UserElectrodeID`，令
+  `D[0]=UserSetPot>0 的电极原子`、`D[1]=<0`，**不是** itptools 那种"前一半/后一半"对半切；
+  因此对任意电极排序符号都正确（MXENE 正极在原子序后半也 OK）。
+- **精度**：内部用 GROMACS 自带 LAPACK（`matrix_invert`，`dgetrf/dgetri`）**双精度**求逆，
+  输出回 float32。MXENE（N=7840）一次约 4 分钟。
+- 代码：`src/tools/g_gcd_matrix.c`，注册在 `src/tools/CMakeLists.txt`。
+- **验证**：`-m1` 与现有 MXENE N+1 逆矩阵相对差 6e-11；`-m2` 与已知 openelectrode2 N+2
+  文件差 1e-7（float32 级）；MXENE `-m2` 跑 GCD，正极组 = `+Q`。
+- 与 `itptools getGCD` 的区别：后者不读 itpgcd、按对半切分组，且输出是 `[M2; M2^{-1}]`
+  两矩阵叠放，不能直接当 `-cpmmatrix`。
