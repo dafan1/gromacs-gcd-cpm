@@ -472,6 +472,14 @@ int cmain(int argc, char *argv[])
     gmx_hw_opt_t  hw_opt = { 0, 0, 0, 0, threadaffSEL, 0, 0,
                              { NULL, FALSE, 0, NULL } };
 
+    /* [config] GCD/CPM file names (defined in src/mdlib/gcd_cpm.c) and set
+     * from the command-line options below. */
+    extern char *gcd_control_file;
+    extern char *gcd_matrix_file;
+    extern char *gcd_matrix2_file;
+    extern char *gcd_voltage_file;
+    extern char *gcd_charge_file;
+
     t_pargs       pa[] = {
 
         { "-pd",      FALSE, etBOOL, {&bPartDec},
@@ -563,7 +571,17 @@ int cmain(int argc, char *argv[])
         { "-resetstep", FALSE, etINT, {&resetstep},
           "HIDDENReset cycle counters after these many time steps" },
         { "-resethway", FALSE, etBOOL, {&bResetCountersHalfWay},
-          "HIDDENReset the cycle counters after half the number of steps or halfway [TT]-maxh[tt]" }
+          "HIDDENReset the cycle counters after half the number of steps or halfway [TT]-maxh[tt]" },
+        { "-cpmcontrol", FALSE, etSTR, {&gcd_control_file},
+          "GCD/CPM control file (default itpgcd.bin)" },
+        { "-cpmmatrix", FALSE, etSTR, {&gcd_matrix_file},
+          "GCD/CPM inverse electrode matrix file (default inv_MatrixA_cc.bin)" },
+        { "-cpmmatrix2", FALSE, etSTR, {&gcd_matrix2_file},
+          "GCD/CPM electrode matrix file used only by the rerun helper (default MatrixA.bin)" },
+        { "-cpmvoltage", FALSE, etSTR, {&gcd_voltage_file},
+          "GCD/CPM voltage/potential output file (default BulkOUT.dat)" },
+        { "-cpmcharge", FALSE, etSTR, {&gcd_charge_file},
+          "GCD/CPM electrode-charge output file (default out_charge.txt)" }
     };
     gmx_edsam_t   ed;
     unsigned long Flags, PCA_Flags;

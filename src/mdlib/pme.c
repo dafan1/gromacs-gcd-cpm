@@ -4200,6 +4200,13 @@ int gmx_pme_do(gmx_pme_t pme,
 	 * ------------------------------------------------------------------
 	 */
 	/*  User input parameters */
+	/* [config] GCD/CPM file names, set from mdrun command-line options
+	 * (-cpmcontrol / -cpmmatrix / -cpmmatrix2 / -cpmvoltage); defined in
+	 * gcd_cpm.c. */
+	extern char *gcd_control_file;
+	extern char *gcd_matrix_file;
+	extern char *gcd_matrix2_file;
+	extern char *gcd_voltage_file;
 	FILE        *GCDparameters;
     FILE        *getMatrixA;
 	static GMX_GCD_THREAD_LOCAL real *UserSelectPosition, *potElectrodeOut,*potElectrodeRealOut,*potElectrodeRecOut, *UserSetPot, *UserSetCurvePot;  /* potReal and potRec output buffers */
@@ -4227,7 +4234,11 @@ int gmx_pme_do(gmx_pme_t pme,
     int         gcdtrashint[99];
     real        gcdtrashreal;
 	FILE 		*BulkPotOut=NULL, *ElectrodePotOut=NULL;
-	char 		debug_BulkPot[30]="BulkOUT.dat";
+	/* [config] The voltage/potential output file name is now configurable
+	 * from the mdrun option -cpmvoltage (default BulkOUT.dat, defined in
+	 * gcd_cpm.c). The original hard-coded declaration is kept for reference:
+	 *   char debug_BulkPot[30]="BulkOUT.dat";
+	 */
 	static GMX_GCD_THREAD_LOCAL real *Phiofelectrode_cc, PosUserSetOutput, NegUserSetOutput; /* electrode potential (constant current) */
 	static GMX_GCD_THREAD_LOCAL int bFirst = 1, bFirst1 = 1;
     static GMX_GCD_THREAD_LOCAL int CycleDivision, CycleStartIntPosition, CycleEndIntPosition, CPMVoltageMode;
@@ -4254,9 +4265,9 @@ int gmx_pme_do(gmx_pme_t pme,
 
         
 
-		if((GCDparameters = fopen("itpgcd.bin","rb")) == NULL)
+		if((GCDparameters = fopen(gcd_control_file,"rb")) == NULL)
 		{
-			printf("\nNOTE: GCD control parameters cannot be loaded, mission terminated.\n");
+			printf("\nNOTE: GCD control parameters (%s) cannot be loaded, mission terminated.\n", gcd_control_file);
 			exit(0);
 		}
         // fread(gcdtrashint,sizeof(int),4,GCDparameters);
@@ -4409,15 +4420,15 @@ int gmx_pme_do(gmx_pme_t pme,
 		{
 			float *tmpM = CreateVector2Float(dim * dim);
 			size_t nread;
-			if((getMatrixA = fopen("inv_MatrixA_cc.bin","rb")) == NULL)
+			if((getMatrixA = fopen(gcd_matrix_file,"rb")) == NULL)
 			{
-				gmx_fatal(FARGS, "GCD/CPM: inv_MatrixA_cc.bin cannot be loaded.");
+				gmx_fatal(FARGS, "GCD/CPM: %s cannot be loaded.", gcd_matrix_file);
 			}
 			nread = fread(tmpM, sizeof(float), (size_t)dim * dim, getMatrixA);
 			fclose(getMatrixA);
 			if (nread != (size_t)dim * dim)
 			{
-				gmx_fatal(FARGS, "GCD/CPM: inv_MatrixA_cc.bin is too short.");
+				gmx_fatal(FARGS, "GCD/CPM: %s is too short.", gcd_matrix_file);
 			}
 			/* The file is stored row-major in record order; permute it into the
 			 * electrode-ID order used by the solver. */
@@ -4433,14 +4444,14 @@ int gmx_pme_do(gmx_pme_t pme,
 			sfree(tmpM);
 			if (MASTER(cr))
 			{
-				printf("=============== Loading inv_MatrixA_cc.bin, done! ===============\n");
+			printf("=============== Loading %s, done! ===============\n", gcd_matrix_file);
 			}
 		}
 		
 		/* MatrixA is only used by getPhiOfElectrodeRerun(), which is not called
 		 * in normal runs, so its (245 MB) input file is NOT loaded. This halves
 		 * the startup matrix-loading time. Original code kept for reference:
-		if((getMatrixA = fopen("MatrixA.bin","rb")) == NULL)
+		if((getMatrixA = fopen(gcd_matrix2_file,"rb")) == NULL)
 		{
 			printf("\nNOTE: MatrixA file cannot be loaded, mission terminated.\n");
 			exit(0);
@@ -5405,7 +5416,22 @@ int gmx_pme_do(gmx_pme_t pme,
 		 * accumulators are reset on every rank. */
 		if (MASTER(cr))
 		{
-			BulkPotOut = fopen(debug_BulkPot,"a");
+			BulkPotOut = fopen(gcd_voltage_file,"a+");
+			if (BulkPotOut == NULL)
+			{
+				gmx_fatal(FARGS, "GCD/CPM: cannot open voltage output file '%s'.", gcd_voltage_file);
+			}
+			/* [config] Write the column names once, when the file is empty
+			 * (opened in append mode, so a continued run does not repeat it).
+			 * Columns match the fprintf below:
+			 *   bulk potential, average positive-electrode potential,
+			 *   average negative-electrode potential,
+			 *   prescribed positive potential, prescribed negative potential. */
+			fseek(BulkPotOut, 0, SEEK_END);
+			if (ftell(BulkPotOut) == 0)
+			{
+				fprintf(BulkPotOut, "# bulk_pot\tave_pos_pot\tave_neg_pot\tset_pos_pot\tset_neg_pot\n");
+			}
 			fprintf(BulkPotOut,"\n");
 			// fprintf(BulkPotOut,"%.6f\t%.6f\t%.6f  \n",potUnit*externBulkPot/freqOut,externAvePosPot/freqOut,externAveNegPot/freqOut);
 			fprintf(BulkPotOut,"%.6f\t%.6f\t%.6f\t%.6f\t%.6f  \n",potUnit*externBulkPot/freqOut,externAvePosPot/freqOut,externAveNegPot/freqOut,PosUserSetOutputAve/freqOut,NegUserSetOutputAve/freqOut);

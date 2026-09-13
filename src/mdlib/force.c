@@ -67,6 +67,11 @@
 #include "mpelogging.h"
 #include "gmx_omp_nthreads.h"
 
+/* [config] GCD/CPM file names, set from mdrun command-line options
+ * (-cpmcontrol / -cpmcharge); defined in gcd_cpm.c. */
+extern char *gcd_control_file;
+extern char *gcd_charge_file;
+
 /* Three global variables for 3DC correction.
  * [parallel] Per-rank state (see include/pme.h). The original shared
  * definitions are kept for reference:
@@ -165,6 +170,10 @@ static void reduce_thread_forces(int n, rvec *f,
  * ------------------------------------------------------------------ */
 static GMX_GCD_THREAD_LOCAL int bFirst = 1, bCalculatQ = 1, CalcQcounter = 0, NelectrodeAtom, NelectrodeAtomOuter, NelectrodeAtomInner, CalcQfreq, OutQfreq;
 static GMX_GCD_THREAD_LOCAL real *ElectrodeQ, *ElectrodeQ_avg;
+/* [config] Electrode-charge output stream (master rank only). Opened in the
+ * bFirst block from gcd_charge_file; falls back to stdout if it cannot be
+ * opened. */
+static GMX_GCD_THREAD_LOCAL FILE *GCDChargeOut = NULL;
 
 /* [parallel][fix] Re-apply the last solved electrode charges to
  * md->chargeA for all local atoms (home + communicated).
@@ -557,9 +566,9 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
         int trashgcd[99];
 		if(bFirst)
 		{
-			if((GCDparameters = fopen("itpgcd.bin","rb")) == NULL)
+			if((GCDparameters = fopen(gcd_control_file,"rb")) == NULL)
 			{
-				printf("\nNOTE: GCD control parameters cannot be loaded, mission terminated.\n");
+				printf("\nNOTE: GCD control parameters (%s) cannot be loaded, mission terminated.\n", gcd_control_file);
 				exit(0);
 			}
             fread(trashgcd,sizeof(int),4,GCDparameters);
@@ -614,6 +623,17 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			}
 			ElectrodeQ = calloc(NelectrodeAtom, sizeof(real));
 			ElectrodeQ_avg = calloc(NelectrodeAtom, sizeof(real));
+			/* [config] Open the electrode-charge output file (master rank
+			 * only). Written to gcd_charge_file instead of stdout; the
+			 * previous behaviour was to printf the charge line. */
+			if (MASTER(cr))
+			{
+				GCDChargeOut = fopen(gcd_charge_file, "w");
+				if (GCDChargeOut == NULL)
+				{
+					printf("NOTE: cannot open GCD charge output file '%s', writing charges to stdout.\n", gcd_charge_file);
+				}
+			}
 			bFirst = 0;
 		}
 		if(CalcQcounter == CalcQfreq)
@@ -852,12 +872,21 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
 			 * otherwise every rank would print the same line. */
 			if (MASTER(cr))
 			{
+				/* [config] Write the time-averaged charge of every electrode
+				 * site in one line to the configured charge file instead of
+				 * stdout (falls back to stdout if the file could not be
+				 * opened). Original printf version kept for reference:
+				 *   for(index...) printf("%f\t", ElectrodeQ_avg[index]/OutQfreq);
+				 *   printf("\n");
+				 */
+				FILE *fq = (GCDChargeOut != NULL) ? GCDChargeOut : stdout;
 				// output the time-averaged charge of every electrode site in one line
 				for(index=0;index<NelectrodeAtom;index++)
 				{
-					printf("%f\t",ElectrodeQ_avg[index]/OutQfreq);
+					fprintf(fq, "%f\t",ElectrodeQ_avg[index]/OutQfreq);
 				}
-				printf("\n");
+				fprintf(fq, "\n");
+				fflush(fq);
 			}
 			/* Reset the accumulator on every rank. */
 			for(index=0;index<NelectrodeAtom;index++)

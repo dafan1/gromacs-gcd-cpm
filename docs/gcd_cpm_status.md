@@ -130,3 +130,44 @@ buffer 里拿到的是被重置后的中性电极电荷 → 实空间 Coulomb �
 - 单 rank 与 4 rank 的 step-1000 Total 均为 **+1.050e6**，每步平均均为 **1.02055e6**（逐位一致）。
 - `Extract_Electrode_Charges.py`：净电极电荷 ±0.003～0.004 e（单/多 rank 同量级、异号配对正确）。
 - 性能（1000 步）：单 rank 0.939 ns/day，4 rank **3.093 ns/day（3.3x）**。
+
+## 10. 可配置的 GCD/CPM 文件名（mdrun 命令行选项，2026-09-13 新增）
+
+新增 5 个 mdrun 选项（默认值与原写死文件名一致，见 `src/mdlib/gcd_cpm.c` 里的
+`gcd_control_file` / `gcd_matrix_file` / `gcd_matrix2_file` / `gcd_voltage_file` /
+`gcd_charge_file`）：
+
+| 选项 | 默认值 | 作用 |
+|---|---|---|
+| `-cpmcontrol` | `itpgcd.bin` | GCD/CPM 控制文件（电极位置/电位/映射） |
+| `-cpmmatrix`  | `inv_MatrixA_cc.bin` | 电极逆矩阵（`getChargeOfElectrode`） |
+| `-cpmmatrix2` | `MatrixA.bin` | 另一个矩阵，仅 rerun helper 用（正常不加载） |
+| `-cpmvoltage` | `BulkOUT.dat` | 电压/电势输出文件 |
+| `-cpmcharge`  | `out_charge.txt` | 电极电荷输出文件 |
+
+示例：
+```
+mdrun_d -s run -deffnm run -ntmpi 4 -ntomp 1 \
+        -cpmcontrol sys.itpgcd.bin -cpmmatrix sys.invM.bin \
+        -cpmvoltage sys_volt.dat -cpmcharge sys_charge.txt
+```
+
+**行为变化（重要）**：
+- 电极电荷原来用 `printf` 打到 **stdout**（所以要 `mdrun > out_charge.txt` 才能存下来）；
+  现在默认直接写入 `out_charge.txt`（每次 `OutQfreq` 一行，仅 master rank）。
+- 因此**不要再**把 stdout 重定向到 `out_charge.txt`（会与 mdrun 自己的写句柄冲突）；
+  启动信息（`P=...`、GCD Parameters）仍走 stdout，可重定向到别的文件。
+- 电荷文件每次运行以 `w` 打开（等价于原来的 `>` 截断）；`BulkOUT.dat` 仍以 `a` 追加。
+
+实现位置：`gcd_cpm.c`（全局名 + 默认值）、`force.c`（控制文件/电荷文件）、
+`pme.c`（控制文件/矩阵/电压文件）、`kernel/mdrun.c`（选项定义与解析）。
+
+**电压文件列名**：`-cpmvoltage` 文件在为空时写入一次表头（以 `#` 开头，`np.loadtxt`
+会自动跳过，`Memristor_Analysis.py` 不受影响），列依次为：
+
+```
+# bulk_pot  ave_pos_pot  ave_neg_pot  set_pos_pot  set_neg_pot
+```
+
+即：体相电位、正极平均电位、负极平均电位、正极设定电位、负极设定电位。
+文件以 `a+` 打开，续跑追加时不会重复写表头。

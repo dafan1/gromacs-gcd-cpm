@@ -2,6 +2,23 @@
 #include "gcd_cpm.h"
 
 /*
+ * [config] GCD/CPM file names.
+ * The defaults reproduce the original hard-coded names. They can be
+ * overridden from the mdrun command line with:
+ *   -cpmcontrol <file>   itpgcd.bin
+ *   -cpmmatrix  <file>   inv_MatrixA_cc.bin
+ *   -cpmmatrix2 <file>   MatrixA.bin (only used by the rerun helper)
+ *   -cpmvoltage <file>   BulkOUT.dat
+ *   -cpmcharge  <file>   out_charge.txt
+ * The values are set once in mdrun's main() before the MD loop starts.
+ */
+char *gcd_control_file = "itpgcd.bin";
+char *gcd_matrix_file  = "inv_MatrixA_cc.bin";
+char *gcd_matrix2_file = "MatrixA.bin";
+char *gcd_voltage_file = "BulkOUT.dat";
+char *gcd_charge_file  = "out_charge.txt";
+
+/*
  * [parallel] Electrode-index <-> atom-index mapping.
  *
  * The electrode sites (records) are indexed 0..NUserSelectGrid-1, while their
