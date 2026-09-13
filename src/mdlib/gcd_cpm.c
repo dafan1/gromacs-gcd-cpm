@@ -1000,15 +1000,18 @@ void getChargeOfElectrode(gmx_pme_t pme, int NUserSelectGrid, float *inv_MatrixA
     }
     // VectorB_ext[NUserSelectGrid] = 0.0;
 	/* [GCD] For constant current the last two right-hand-side entries are the
-	 * target electrode charges of the positive/negative electrode groups,
-	 * exactly as in the original formulation kept commented above:
+	 * target electrode charges of the positive/negative electrode groups.
+	 * Sign convention: the UserSetPot>0 ("positive") group carries +nowQset,
+	 * so that a positive GCDQ charges it positively, consistent with CPM
+	 * (a +V electrode is positively charged). The original code had the
+	 * opposite assignment; kept for reference:
 	 *   VectorBplus2[N]   = -nowQset / evscale;
 	 *   VectorBplus2[N+1] = +nowQset / evscale;
 	 * For constant potential only the single constraint entry is zero. */
 	if (gcd_constant_current)
 	{
-		VectorB_ext[NUserSelectGrid]     = -gcd_nowQset / evscale;
-		VectorB_ext[NUserSelectGrid + 1] =  gcd_nowQset / evscale;
+		VectorB_ext[NUserSelectGrid]     =  gcd_nowQset / evscale;
+		VectorB_ext[NUserSelectGrid + 1] = -gcd_nowQset / evscale;
 	}
 	else
 	{
