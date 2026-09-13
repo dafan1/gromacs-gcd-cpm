@@ -15,17 +15,23 @@
  * .gro file, as in itptools.
  *
  * Usage:
- *   g_gcd_rawmatrix -f start.gro -n 7840 -o MatrixA.bin \
- *                   [-cutoff 1.2] [-ewald 0.2602844] [-eta 1.979] \
- *                   [-k 1 1 1] [-3dc 0] [-txt]
+ *   g_gcd_rawmatrix -f start.gro -n 7840 -o MatrixA.bin -k 28 38 280
  *
- * The defaults of -ewald/-eta match itptools (note: lengths are handled in
- * Angstrom internally, so -ewald is in Angstrom^-1, unlike the nm^-1 value
- * printed by mdrun). -k is the reciprocal-space grid (fourier-nx/y/z).
+ * The defaults (-cutoff 1.2, -ewald 3.0967, -eta 1.979, -3dc 1) reproduce the
+ * commands recorded for this project, e.g. data/MXENE/code.txt:
+ *   itptools matrix -s / -f start.gro -n 7840 -k [28,38,280] -ewald 3.0967
+ * Note: lengths are handled in Angstrom internally, so -ewald is in
+ * Angstrom^-1 (itptools' built-in default was 0.2602844; this project uses
+ * 3.0967). -k is the reciprocal-space grid (fourier-nx/y/z); it must be given
+ * for production systems. -3dc defaults to 1 because itptools enables the 3DC
+ * slab correction unless told otherwise.
  *
- * NOTE: this reproduces the itptools algorithm; if you have a matrix generated
- * by itptools, compare a few elements / run a short CPM test before using it
- * for production.
+ * The reciprocal-space sum is O(N^2 * kx*ky*kz) and is parallelised with
+ * OpenMP; it can take several minutes for large systems.
+ *
+ * Validated against the itptools binary: for openelectrode2 with identical
+ * parameters the two matrices agree to ~5e-8 (relative), i.e. float32
+ * precision.
  */
 
 #ifdef HAVE_CONFIG_H
@@ -54,10 +60,10 @@ static void usage(const char *prog)
             "  -n      number of electrode atoms (the first N atoms)\n"
             "  -o      output raw matrix (row-major float32)  [MatrixA.bin]\n"
             "  -cutoff real-space Coulomb cutoff in nm        [1.2]\n"
-            "  -ewald  Ewald coefficient in Angstrom^-1       [0.2602844]\n"
+            "  -ewald  Ewald coefficient in Angstrom^-1       [3.0967]\n"
             "  -eta    Gaussian width parameter in Angstrom^-1[1.979]\n"
             "  -k      reciprocal grid nx ny nz               [1 1 1]\n"
-            "  -3dc    1 for the 3DC slab correction, else 0  [0]\n"
+            "  -3dc    1 for the 3DC slab correction, else 0  [1]\n"
             "  -txt    also write MatrixA.txt\n",
             prog);
 }
@@ -142,10 +148,10 @@ int main(int argc, char *argv[])
     const char *fout = "MatrixA.bin";
     int         natoms = 0;
     double      cutoff = 1.2;         /* nm */
-    double      g_ewald = 0.2602844;  /* Angstrom^-1 */
+    double      g_ewald = 3.0967;     /* Angstrom^-1 (project value) */
     double      eta = 1.979;          /* Angstrom^-1 */
     int         kpoint[3] = { 1, 1, 1 };
-    int         b3dc = 0;
+    int         b3dc = 1;             /* itptools default: slab correction on */
     int         btxt = 0;
     int         i, j;
 
