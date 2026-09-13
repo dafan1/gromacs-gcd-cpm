@@ -41,3 +41,6 @@ out_charge.txt
 \#*\#
 .DS_Store
 AGENTS.md
+
+# --- exported opencode session transcripts ---
+docs/ses_*.json
