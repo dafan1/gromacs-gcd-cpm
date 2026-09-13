@@ -112,6 +112,16 @@ foreach(TOOL ${GMX_TOOLS_PROGRAMS} ${GMX_TOOLS_PROGRAMS_NOT_FOR_INSTALLATION})
     set_target_properties(${TOOL} PROPERTIES OUTPUT_NAME "${TOOL}${GMX_BINARY_SUFFIX}")
 endforeach()
 
+# The GCD/CPM helper tools use OpenMP for their O(N^2) matrix sums; the shared
+# tool loop above does not add the OpenMP compile flags, so add them here.
+if(OpenMP_C_FLAGS)
+    foreach(TOOL g_gcd_matrix g_gcd_convert g_gcd_rawmatrix)
+        if(TARGET ${TOOL})
+            target_compile_options(${TOOL} PRIVATE ${OpenMP_C_FLAGS})
+        endif()
+    endforeach()
+endif()
+
 foreach(TOOL ${GMX_TOOLS_PROGRAMS})
     if (NOT ${TOOL} STREQUAL "g_options")
         gmx_add_man_page(${TOOL})

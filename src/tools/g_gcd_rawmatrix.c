@@ -29,9 +29,11 @@
  * The reciprocal-space sum is O(N^2 * kx*ky*kz) and is parallelised with
  * OpenMP; it can take several minutes for large systems.
  *
- * Validated against the itptools binary: for openelectrode2 with identical
- * parameters the two matrices agree to ~5e-8 (relative), i.e. float32
- * precision.
+ * Validated against the itptools binary: with the recorded parameters the
+ * generated matrix is bit-identical to the legacy MatrixA.bin (checked for
+ * openelectrode2 and MXENE 10V_350K_7). The reciprocal-space sum is
+ * OpenMP-parallel and uses the same fast cosine/erfc and dx cache as itptools,
+ * so MXENE (N=7840, k=28x38x280) takes about 2.5 minutes on 16 threads.
  */
 
 #ifdef HAVE_CONFIG_H
@@ -77,6 +79,144 @@ static void *xmalloc(size_t n)
         exit(1);
     }
     return p;
+}
+
+/*
+ * Fast sine/cosine/erfc, ported from itptools src/fast_math.h.
+ * A 256-entry sine table with a quadratic interpolation term; used by the
+ * reciprocal-space sum (the dominant cost). The table is filled at startup
+ * (equivalent to itptools' hard-coded values).
+ */
+static double g_sin_table[256];
+
+static void init_fast_math(void)
+{
+    int i;
+    for (i = 0; i < 256; i++)
+    {
+        g_sin_table[i] = sin((double)i * (2.0 * M_PI / 256.0));
+    }
+}
+
+static inline double fast_sin(double x)
+{
+    int    sign = x > 0.0 ? 1 : -1;
+    int    si   = (int)(x * 256.0 / (2.0 * M_PI) + sign * 0.5);
+    double d    = x - si * (2.0 * M_PI / 256.0);
+    int    ci   = (si + 64) & 255;
+    si &= 255;
+    return g_sin_table[si] + (g_sin_table[ci] - 0.5 * g_sin_table[si] * d) * d;
+}
+
+static inline double fast_cos(double x)
+{
+    int    sign = x > 0.0 ? 1 : -1;
+    int    ci   = (int)(x * 256.0 / (2.0 * M_PI) + sign * 0.5);
+    double d    = x - ci * (2.0 * M_PI / 256.0);
+    int    si   = (ci + 64) & 255;
+    ci &= 255;
+    return g_sin_table[si] - (g_sin_table[ci] + 0.5 * g_sin_table[si] * d) * d;
+}
+
+static inline double fast_erfc(double grij)
+{
+    const double EWALD_P = 0.3275911;
+    const double A1 = 0.254829592, A2 = -0.284496736, A3 = 1.421413741;
+    const double A4 = -1.453152027, A5 = 1.061405429;
+    double expm2 = exp(-grij * grij);
+    double t     = 1.0 / (1.0 + EWALD_P * grij);
+    return t * (A1 + t * (A2 + t * (A3 + t * (A4 + t * A5)))) * expm2;
+}
+
+/*
+ * Reciprocal-space cache, ported from itptools.
+ *
+ * The k-space sum only depends on the displacement dx between two atoms. For a
+ * regular electrode lattice many pairs share the same dx, so caching by dx
+ * turns the O(N^2 * k) sum into O(N_distinct * k). As in itptools, dx is
+ * quantized to 0.001 Angstrom before hashing (this quantization is part of the
+ * itptools result, so it is reproduced here).
+ */
+static double *g_cache_key  = NULL;
+static double *g_cache_val  = NULL;
+static char   *g_cache_used = NULL;
+static size_t  g_cache_mask = 0;
+static size_t  g_cache_size = 0;
+static size_t  g_cache_n    = 0;
+#ifdef _OPENMP
+static omp_lock_t g_cache_lock;
+#endif
+
+static void cache_init(void)
+{
+    g_cache_size = (size_t)1 << 23; /* 8M slots (~130 MB); plenty for lattices */
+    g_cache_mask = g_cache_size - 1;
+    g_cache_key  = (double *)xmalloc(g_cache_size * sizeof(double));
+    g_cache_val  = (double *)xmalloc(g_cache_size * sizeof(double));
+    g_cache_used = (char *)xmalloc(g_cache_size);
+    memset(g_cache_used, 0, g_cache_size);
+    g_cache_n = 0;
+}
+
+static size_t cache_hash(double key)
+{
+    union { double d; unsigned long long u; } cvt;
+    unsigned long long x;
+    cvt.d = key;
+    x = cvt.u;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ULL;
+    x ^= x >> 33;
+    return (size_t)x & g_cache_mask;
+}
+
+static int cache_get(double key, double *val)
+{
+    size_t i = cache_hash(key);
+    while (g_cache_used[i])
+    {
+        if (g_cache_key[i] == key)
+        {
+            *val = g_cache_val[i];
+            return 1;
+        }
+        i = (i + 1) & g_cache_mask;
+    }
+    return 0;
+}
+
+static void cache_put(double key, double val)
+{
+    size_t i;
+    if (g_cache_n * 10 > g_cache_size * 7) /* keep the load factor below 0.7 */
+    {
+        return;
+    }
+    i = cache_hash(key);
+    while (g_cache_used[i])
+    {
+        if (g_cache_key[i] == key)
+        {
+            g_cache_val[i] = val;
+            return;
+        }
+        i = (i + 1) & g_cache_mask;
+    }
+    g_cache_used[i] = 1;
+    g_cache_key[i]  = key;
+    g_cache_val[i]  = val;
+    g_cache_n++;
+}
+
+/* itptools calc_hash: quantize dx to 0.001 A in place and combine. */
+static double dx_hash_key(double dx[3])
+{
+    dx[0] = (double)((long long)(fabs(dx[0]) * 1000.0 + 0.5)) / 1000.0;
+    dx[1] = (double)((long long)(fabs(dx[1]) * 1000.0 + 0.5)) / 1000.0;
+    dx[2] = (double)((long long)(fabs(dx[2]) * 1000.0 + 0.5)) / 1000.0;
+    return dx[0] * 5.022364 + dx[1] * 1062.3234231 + dx[2] * 398654.9262402;
 }
 
 /* Read the first n atoms (coordinates in Angstrom, z shifted to the box
@@ -225,6 +365,8 @@ int main(int argc, char *argv[])
     printf("  cutoff=%.4f nm  ewald=%.7f A^-1  eta=%.4f A^-1  k=%d %d %d  3dc=%d\n",
            cutoff, g_ewald, eta, kpoint[0], kpoint[1], kpoint[2], b3dc);
 
+    init_fast_math();
+
     /* ---------------- reciprocal-space setup (itptools calcKspaceFcCache) --- */
     double unitk[3], squnitk[3], gsqmx;
     double g_ewald_sq_inv = -1.0 / (g_ewald * g_ewald) / 4.0;
@@ -320,7 +462,11 @@ int main(int argc, char *argv[])
     }
 #define AAT(a, b) A[(size_t)(a) * (size_t)natoms + (size_t)(b)]
 
-    /* reciprocal space (lower triangle, then symmetrise) */
+    /* reciprocal space (lower triangle, then symmetrise); cached by dx */
+    cache_init();
+#ifdef _OPENMP
+    omp_init_lock(&g_cache_lock);
+#endif
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 2)
 #endif
@@ -329,19 +475,34 @@ int main(int argc, char *argv[])
         int ii = i, jj, k, l, m;
         for (jj = 0; jj <= ii; jj++)
         {
-            double dx[3], val = 0.0, sqk;
+            double dx[3], val, sqk, key;
+            int    hit;
             for (m = 0; m < 3; m++)
             {
                 dx[m] = x[3 * ii + m] - x[3 * jj + m];
             }
+            key = dx_hash_key(dx); /* also quantizes dx to 0.001 A in place */
+#ifdef _OPENMP
+            omp_set_lock(&g_cache_lock);
+#endif
+            hit = cache_get(key, &val);
+#ifdef _OPENMP
+            omp_unset_lock(&g_cache_lock);
+#endif
+            if (hit)
+            {
+                AAT(ii, jj) = val;
+                continue;
+            }
+            val = 0.0;
             for (m = 1; m <= kmax; m++)
             {
                 sqk = (double)m * m * squnitk[0];
-                if (sqk <= gsqmx) val += fcCache1[(m - 1) * 3 + 0] * cos(m * unitk[0] * dx[0]);
+                if (sqk <= gsqmx) val += fcCache1[(m - 1) * 3 + 0] * fast_cos(m * unitk[0] * dx[0]);
                 sqk = (double)m * m * squnitk[1];
-                if (sqk <= gsqmx) val += fcCache1[(m - 1) * 3 + 1] * cos(m * unitk[1] * dx[1]);
+                if (sqk <= gsqmx) val += fcCache1[(m - 1) * 3 + 1] * fast_cos(m * unitk[1] * dx[1]);
                 sqk = (double)m * m * squnitk[2];
-                if (sqk <= gsqmx) val += fcCache1[(m - 1) * 3 + 2] * cos(m * unitk[2] * dx[2]);
+                if (sqk <= gsqmx) val += fcCache1[(m - 1) * 3 + 2] * fast_cos(m * unitk[2] * dx[2]);
             }
             for (k = 1; k <= kpoint[0]; k++)
             {
@@ -349,7 +510,7 @@ int main(int argc, char *argv[])
                 {
                     sqk = squnitk[0] * k * k + squnitk[1] * l * l;
                     if (sqk <= gsqmx)
-                        val += FC2(k, l, 0) * cos(k * unitk[0] * dx[0]) * cos(l * unitk[1] * dx[1]);
+                        val += FC2(k, l, 0) * fast_cos(k * unitk[0] * dx[0]) * fast_cos(l * unitk[1] * dx[1]);
                 }
             }
             for (m = 1; m <= kpoint[2]; m++)
@@ -358,7 +519,7 @@ int main(int argc, char *argv[])
                 {
                     sqk = squnitk[1] * l * l + squnitk[2] * m * m;
                     if (sqk <= gsqmx)
-                        val += FC2(0, l, m) * cos(l * unitk[1] * dx[1]) * cos(m * unitk[2] * dx[2]);
+                        val += FC2(0, l, m) * fast_cos(l * unitk[1] * dx[1]) * fast_cos(m * unitk[2] * dx[2]);
                 }
             }
             for (m = 1; m <= kpoint[2]; m++)
@@ -367,7 +528,7 @@ int main(int argc, char *argv[])
                 {
                     sqk = squnitk[0] * k * k + squnitk[2] * m * m;
                     if (sqk <= gsqmx)
-                        val += FC2(k, 0, m) * cos(k * unitk[0] * dx[0]) * cos(m * unitk[2] * dx[2]);
+                        val += FC2(k, 0, m) * fast_cos(k * unitk[0] * dx[0]) * fast_cos(m * unitk[2] * dx[2]);
                 }
             }
             for (m = 1; m <= kpoint[2]; m++)
@@ -378,15 +539,25 @@ int main(int argc, char *argv[])
                     {
                         sqk = squnitk[0] * k * k + squnitk[1] * l * l + squnitk[2] * m * m;
                         if (sqk <= gsqmx)
-                            val += FC2(k, l, m) * cos(k * unitk[0] * dx[0])
-                                                * cos(l * unitk[1] * dx[1])
-                                                * cos(m * unitk[2] * dx[2]);
+                            val += FC2(k, l, m) * fast_cos(k * unitk[0] * dx[0])
+                                                * fast_cos(l * unitk[1] * dx[1])
+                                                * fast_cos(m * unitk[2] * dx[2]);
                     }
                 }
             }
             AAT(ii, jj) = val;
+#ifdef _OPENMP
+            omp_set_lock(&g_cache_lock);
+#endif
+            cache_put(key, val);
+#ifdef _OPENMP
+            omp_unset_lock(&g_cache_lock);
+#endif
         }
     }
+#ifdef _OPENMP
+    omp_destroy_lock(&g_cache_lock);
+#endif
     for (i = 0; i < natoms; i++)
     {
         for (j = 0; j < i; j++)
@@ -423,7 +594,7 @@ int main(int argc, char *argv[])
                     if (r2 < c2 && r2 > 1e-7)
                     {
                         double r = sqrt(r2);
-                        AAT(i, jj) += (erfc(g_ewald * r) - erfc(eta_sqrt2 * r)) / r;
+                        AAT(i, jj) += (fast_erfc(g_ewald * r) - fast_erfc(eta_sqrt2 * r)) / r;
                     }
                 }
             }
