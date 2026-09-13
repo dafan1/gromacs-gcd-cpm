@@ -198,12 +198,18 @@ GCD 将来的电流斜坡 `index_current` 同理。
 GCDRESTART <version> <step> <index_potential> <ncount> <ncountCalPot> <externBulkPot> <externAvePosPot> <externAveNegPot> <PosUserSetOutputAve> <NegUserSetOutputAve>
 ```
 
-- **写**：每个输出边界（`bOutputPot`，每 `freqOut` 步，master rank）写一次（此时计数/累积量刚清零）。
+- **写**：每个**电荷求解步**（`bCalcQ` 块开头，本步求解/累积之前，master rank）写一次。
+  这样文件里的 `index_potential` 与累积量都代表"上一步求解结束时"的状态；
+  因为 GROMACS 续跑会**重做 checkpoint 那一步**，存"步末"状态会把它重复计一次
+  （相位/窗口各 +1），存"步初"状态才能与单次跑完全对齐。
 - **读**：`gmx_pme_do` 的 `bFirst` 块，**仅当 `step>0`（续跑）**时读取；fresh run（step 0）
   忽略可能残留的旧文件。若 cpt 步数比文件新，`index_potential` 按
-  `(current_step - file_step)/freqCal` 推进，保证波形相位连续。
-- **实测**：100 步 → `-cpi` 续到 299 步，`set_pos_pot` 连续（0.002812 → 0.003471 → …），
-  电荷文件 5→15 行（追加）、电压表头不重复；fresh run 在旧目录里正确忽略残留文件。
+  `(current_step - file_step)/freqCal` 推进。
+- **累积量也一并恢复**，所以 cpt 落在输出窗口**中间**时，续跑后的第一个输出窗口
+  仍然是完整窗口（不会因为累积量被清零而均值偏小）。
 
-**已知小限制**：累积量（`externBulkPot` 等）在输出边界才落盘，若 cpt 落在两个输出之间，
-续跑后第一个输出窗口的均值会有轻微偏差（≤`freqOut` 步）。波形相位不受影响。
+**实测**：
+- 相位精确：fresh 与"110 步 + 续跑 20 步"在 step 130 给出相同的
+  `index_potential`(130)、`ncountCalPot`(10)、`set_pos_pot`(0.03911272865…)。
+- 续跑 100→300 步：电荷文件 5→15 行（追加）、电压表头只 1 行、`set_pos_pot` 连续。
+- fresh run 在旧目录里正确忽略残留的 restart 文件并截断电荷文件。

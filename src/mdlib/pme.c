@@ -4937,6 +4937,26 @@ int gmx_pme_do(gmx_pme_t pme,
 	 */
 	if(bCalcQ)
 	{
+		/* [restart] Persist the CPM state at the START of the charge-solve
+		 * step, i.e. before this step's solve and accumulation (so both
+		 * index_potential and the accumulators are as of the end of the
+		 * previous solve step). GROMACS re-does the checkpoint step on a
+		 * continuation, so storing the post-solve state would double-count it.
+		 * index_potential drives the UserSetCurvePot waveform and is NOT part
+		 * of the GROMACS checkpoint. */
+		if (MASTER(cr))
+		{
+			FILE *fres = fopen(gcd_restart_file, "w");
+			if (fres != NULL)
+			{
+				fprintf(fres, "GCDRESTART 1 %lld %d %d %d %.17g %.17g %.17g %.17g %.17g\n",
+						(long long)gcd_current_step,
+						index_potential, ncount, ncountCalPot,
+						externBulkPot, externAvePosPot, externAveNegPot,
+						PosUserSetOutputAve, NegUserSetOutputAve);
+				fclose(fres);
+			}
+		}
 		/* The electrode splines are now built from a dedicated dummy charge
 		 * array (elecQ), so the temporary chargeA manipulation is no longer
 		 * needed. Original code kept for reference:
@@ -5497,25 +5517,6 @@ int gmx_pme_do(gmx_pme_t pme,
 
 		ncountCalPot = 0;
 		bOutputPot = 0;
-
-		/* [restart] Persist the CPM state at this clean output boundary.
-		 * index_potential drives the UserSetCurvePot waveform and is NOT part
-		 * of the GROMACS checkpoint, so a continuation would otherwise restart
-		 * the applied-voltage protocol from phase 0. The counters/accumulators
-		 * have just been reset (zero) and are stored for completeness. */
-		if (MASTER(cr))
-		{
-			FILE *fres = fopen(gcd_restart_file, "w");
-			if (fres != NULL)
-			{
-				fprintf(fres, "GCDRESTART 1 %lld %d %d %d %.17g %.17g %.17g %.17g %.17g\n",
-						(long long)gcd_current_step,
-						index_potential, ncount, ncountCalPot,
-						externBulkPot, externAvePosPot, externAveNegPot,
-						PosUserSetOutputAve, NegUserSetOutputAve);
-				fclose(fres);
-			}
-		}
 	}
 	/* main function done */
 	
