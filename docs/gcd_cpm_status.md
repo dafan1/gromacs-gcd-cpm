@@ -6,8 +6,9 @@
 ## 1. 目标与现状
 
 - 目标：让修改版 GROMACS 4.6.7 的 GCD/CPM 恒电势算法支持 `-ntmpi N`（thread-MPI / DD）多 rank，且数值与单 rank 一致。
-- 现状：**多 rank 已可用**（单 rank 逐位不变；多 rank step-0 势能/电极电荷与单 rank 浮点级一致；多 rank 确定性可复现）。
+- 现状：**多 rank 已可用且已与"初始代码"直接对照验证**（见 §12：同输入下 ntmpi4/ntmpi8 的电荷曲线与初始单 rank 相关 0.998+、能量差 0.15%）。
 - 只支持 `-npme 0`（分离 PME 节点会 fatal 报错）；`-pd` 也会 fatal。
+- 已知：初始代码启动时**必须**有 `MatrixA.bin`（当前代码已跳过它）——见 §12 的坑。
 
 ## 2. 构建 / 运行
 
@@ -24,6 +25,13 @@
 ## 3. Git 历史（远端 `origin/main` = 最新）
 
 ```
+<docs: 本次会话结束时的最新提交，见文末 §13>
+a0cd618 CPM restart: write at step start so phase/window continue exactly
+03468b0 Add CPM restart-state file and append charge output on continuation
+8e57fcb docs: update parallelization plan and status with completed work
+e8ac560 Ignore exported opencode session transcripts (docs/ses_*.json)
+f0fd614 Add mdrun options for GCD/CPM file names; voltage column header
+169e62c Fix DD energy: reapply electrode charges before the neighbour search
 74cdd0c Fix the electrode-matrix loading at startup
 d37baa5 Add optional CPM sub-step timing (GMX_CPM_TIMING)
 8d88831 C2: distributed reciprocal/bulk potential (no full-grid gather)
@@ -213,3 +221,110 @@ GCDRESTART <version> <step> <index_potential> <ncount> <ncountCalPot> <externBul
   `index_potential`(130)、`ncountCalPot`(10)、`set_pos_pot`(0.03911272865…)。
 - 续跑 100→300 步：电荷文件 5→15 行（追加）、电压表头只 1 行、`set_pos_pot` 连续。
 - fresh run 在旧目录里正确忽略残留的 restart 文件并截断电荷文件。
+
+## 12. 与"初始代码"的直接对比验证（2026-09-13，10V_350K_7）
+
+### 场景与二进制
+- 样板场景：`build/mxene/10V_350K_7`（10928 原子、7840 电极、非恒等映射 id 从 3920 起、
+  `curve_mode=7`、10 V、350 K）。初始代码用里面的 `run_cpm_2.sh` 跑。
+- **初始代码二进制**：`~/gromacs_cpm/bin/mdrun_d`（`grompp_d` 同目录），
+  即 `run_cpm_2.sh` 用的 `$HOME/gromacs_cpm/bin/...`；只能单 rank。
+- **新代码二进制**：`gcd_cpm/build/src/kernel/mdrun_d`。
+- 两者用**同一套输入**（`itpgcd.bin`/`inv_MatrixA_cc.bin`/`start.gro`/`run.tpr`）。
+
+### 关键坑：初始代码需要 `MatrixA.bin`
+初始代码启动时会 `fopen("MatrixA.bin")` 并**在缺失时直接 `exit`**（`NOTE: MatrixA file
+cannot be loaded, mission terminated.`）。当前代码已跳过它（只有 rerun 用）。
+**跑初始代码时目录里必须有 `MatrixA.bin`（245 MB）**，否则会在打印 `P=...` 后立刻退出、
+看不到任何电荷输出——这正是之前排查"初始二进制不输出电荷"的真凶。
+
+### 结果 A：1000 步（5 ps，`OutQfreq=freqOut=1`）
+| | V=−10 V 均值 | V=+10 V 均值 |
+|---|---|---|
+| 初始（`run_cpm_2.sh`，单 rank） | −3.7484 | +3.7484 |
+| 新代码 ntmpi4 | −3.6251 | +3.6251 |
+
+- 相关系数 `corr(init, new4) = 0.9975`；能量最大相对差 0.14%。
+- 图：`build/mxene/compare_10v_charge.png`。
+
+### 结果 B：10000 步（50 ps，`OutQfreq=freqOut=10`，轨迹每 1000 步）
+同输入、同参数，三个运行：
+
+| 运行 | 配置 | Wall | ns/day | 加速比 | corr(init) | 能量最大相对差 |
+|---|---|---|---|---|---|---|
+| init | ntmpi1 ntomp4 | **2466 s** | 1.752 | 1.00× | — | — |
+| **new4** | ntmpi4 ntomp1 | **1331 s** | 3.245 | **1.85×** | 0.9993 | 1.49e-3 |
+| new8 | ntmpi8 ntomp1 | 1524 s | 2.835 | 1.62× | 0.9985 | 1.61e-3 |
+
+- 净电荷均值：init −10.6115 / new4 −10.5404 / new8 −10.4875（V=−10）。
+- `corr(new4,new8)=0.9984`。
+- 图：`build/mxene/compare_10k_charge.png`（三条曲线肉眼几乎重合）。
+- 复现脚本：`build/mxene/run_10k.sh`（设置 A/B/C 并运行），结果在 `build/mxene/run10k/{init,new4,new8}/`。
+
+### 结论
+- **新代码 ntmpi4 与初始代码数值一致**（电荷相关 0.999，能量差 0.15%）。
+- **ntmpi4 是这台机器（8 核 16 线程）上该体系的最佳并行度**（1.85×）；
+  ntmpi8 因体系偏小（10928 原子拆 8 份）DD 开销超过收益，反而变慢。
+
+### 关于旧生产数据的说明（避免再次踩坑）
+`data/MXENE/initial/1_2V/` 的 `out_charge.txt`/`run.log` 是 **2026-08-25** 跑的，而其中的
+`itpgcd.bin` 是 **2026-08-28** 重新生成的。所以**那份生产数据与当前输入不可直接比**——
+曾因此误以为新代码净电荷差 70 倍；换成同一套输入（`10V_350K_7`）后就完全对上了。
+
+### 环境里的 GROMACS 副本（排查时容易混）
+- `~/gromacs_cpm/bin/`、`~/gromacs_ccm/bin/`：安装版（前者=初始 CPM 代码）。
+- `/root/gcd_cpm/`、`/root/gcd_ccm/`：源码 + build。
+- `gcd_cpm_backup/`（源码 force.c md5 `53017f8...` = `CPM/code/gcd_cpm`）。
+- `CPM/code/gcd_cpm/`：源码 + build。
+- 当前工作仓库：`gcd_cpm/`。
+> 这些副本**没有被本次会话改动**（只新增了 `gcd_cpm_backup/build_init/` 临时构建目录）。
+
+## 13. 本次会话小结（2026-09-13）
+
+1. **修复 DD 能量 bug**（`169e62c`）：DD 重分区 `atoms2md` 重置 `chargeA`，导致电极自能
+   从实空间 Coulomb 消失。新增 `gcd_reapply_electrode_charges()`，在 neighbor search 前
+   把电极电荷写回全部本地原子（home+halo）。
+2. **新增 5 个 mdrun 文件选项**（`f0fd614`）：`-cpmcontrol/-cpmmatrix/-cpmmatrix2/
+   -cpmvoltage/-cpmcharge`；电荷改为写文件（默认 `out_charge.txt`）；电压文件加列名表头。
+3. **新增断点续跑**（`03468b0`+`a0cd618`）：`-cpmrestart`（默认 `gcd_cpm_restart.dat`），
+   记录波形相位/计数/累积量；写"步初"状态以对齐 GROMACS 的重做步；续跑时电荷文件追加。
+4. **回归验证**：openelectrode2（恒等，单 rank 逐位等于参考）、MXENE 1_2V/1_4V。
+5. **与初始代码直接对比**（§12）：10V_350K_7，1000/10000 步，ntmpi4 与初始单 rank
+   电荷相关 0.999、能量差 0.15%；ntmpi4 1.85×。
+6. 文档：`gcd_cpm_parallelization.md` 已更新完成状态；本文补 §9–§13。
+
+**下一步候选**：① GCD（恒电流）功能加回（方案见 §14）；② `getChargeOfElectrode` 的
+matvec 并行化（每步 ~12%）；③ 生产切 `-ntmpi 4` 并更新 `run_cpm.sh`
+（去掉 `> out_charge.txt` 重定向）。
+
+## 14. GCD（恒电流）功能加回 — 方案（2026-09-13 讨论，未实现）
+
+### 背景
+- **GCD** = galvanostatic charge–discharge（恒电流）；**CPM** = constant potential（恒电压）。
+- 代码/文件/变量都还叫 `gcd_*`（历史遗留），但当前**只用 CPM**：`CPMVoltageMode` 0–9 选电压波形，
+  恒电流（GCD）那部分被注释掉了（`gcd_cpm.c:497`、`900-906`、`939-940` 等）。
+- GCD 参数其实已在 `itpgcd.bin` 里：`tmpgcd`(P) 与 `GCDQ`(Q)，`GCDPstep=(int)(P/dt)`。
+
+### 两套公式对比
+| | CPM（当前） | GCD（旧） |
+|---|---|---|
+| 线性系统 | **N+1**：`M1=[[A,-1],[1ᵀ,0]]`（约束 Σq=0） | **N+2**：`M2=[[A,-Dᵀ],[D,0]]`（分别约束正/负极总电荷） |
+| 逆矩阵 | `inv_MatrixA_cc.bin`（`--build-m1`） | 需 **N+2 逆矩阵**（`--build-m2 --npos <Npos>`），当前数据里没有 |
+| RHS | `V_set − (PotReal+PotRec+Pot3dc)·potUnit` | `−(PotReal+PotRec[+Pot3dc])·potUnit`（不含 V_set） |
+| 额外未知量 | 第 N 个 = 0 | 第 N、N+1 个 = `∓nowQset/evscale`（`GCDQ`/`GCDPstep` 三角波） |
+| 电势输出 | ≈ 平均 `potElectrodeOut` | = 解的第 N/N+1 分量 |
+
+### 改动点
+- `gcd_cpm.c getPhiOfElectrode`：GCD 分支用 `-(PotReal+PotRec[+Pot3dc])*potUnit`。
+- `gcd_cpm.c getChargeOfElectrode`：按模式选 `dim = N+1`/`N+2`；GCD 时设
+  `VectorB_ext[N]=-nowQset/evscale`、`[N+1]=+nowQset/evscale`，解出后
+  `Phiofelectrode_cc[0/1]=ElectrodeCharge_ext[N/N+1]`。
+- `pme.c`：按模式加载 N+2 矩阵（文件名可继续用 `-cpmmatrix`）。
+- 模式选择（推荐）：`CPMVoltageMode` 用一个保留值（如 `-1`）表示 GCD，≥0 仍是 CPM 波形（向后兼容）。
+- 并行：GCD 的 matvec 与 CPM 一样是每 rank 复制矩阵做全局求解，DD 下无需新通信。
+
+### 风险
+- `nowQset` 的推进频率（旧代码每次求解 `index_current++`）；`GCDPstep` 单位要确认。
+- 极性/单位（`evscale=0.069447`、`potUnit`）。
+- 需要生成 N+2 逆矩阵（`npos` 必须等于 itpgcd.bin 里正极记录数）。
+- 建议先单 rank 打通，再上 DD。
