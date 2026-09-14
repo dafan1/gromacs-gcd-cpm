@@ -1,0 +1,21 @@
+GROMACS 4.6.7 with GCD-CPM -- license notice
+============================================
+
+This distribution is a modified version of GROMACS 4.6.7 ("GROMACS").
+
+GROMACS is Copyright (c) 1991-2000, University of Groningen, The Netherlands;
+Copyright (c) 2001-2013, the GROMACS development team. GROMACS is free
+software distributed under the GNU Lesser General Public License, version 2.1
+(LGPL-2.1).
+
+The GCD-CPM additions and all modifications in this distribution are a
+derivative work of GROMACS and are therefore distributed under the same
+license, the GNU Lesser General Public License, version 2.1 (LGPL-2.1).
+
+The complete license text, together with the notices for the third-party code
+bundled with GROMACS, is in the file COPYING.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License for more
+details.
