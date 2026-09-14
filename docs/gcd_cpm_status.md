@@ -31,6 +31,7 @@
 ## 3. Git 历史（远端 `origin/main` = 最新）
 
 ```
+99f9b96 GCD output: write applied charge and current instead of set potential
 adf2eb2 Memory-split the inverse-matrix load (per-rank rows)
 4e0576c Parallelize getChargeOfElectrode (row-split matvec + reduction)
 41fc1ac g_gcd_rawmatrix: OpenMP + itptools fast math and dx cache
@@ -354,6 +355,15 @@ mdrun_d -s run -deffnm run -ntmpi 4 -ntomp 1 -cpmmatrix <N+2 逆矩阵> ...
 - **多 rank**：ntmpi 1/2/4 跑通；step 0 与单 rank 逐位相同，之后按并行 FFT 舍入混沌分叉。
 - **CPM 回归**：MXENE `mode=7`（N+1）正常；openelectrode2 的 N+2 文件在 CPM 下现在会明确报错
   （原来被静默按 N+1 读）。
+
+### 验证（2026-09-14，MXENE 生产体系 + 输出 + 续跑）
+- **MXENE GCD**（`g_gcd_rawmatrix -m2` 生成的 N+2 矩阵，`mode=-8, Q=10, P=1.0`）：
+  正极组电荷严格跟随波形（mode 8 双峰 `0→+8→+4→+4→+8→0`）。
+- **多 rank**：`ntmpi1` vs `ntmpi4` 的 **step-0 电荷逐位相同**。
+- **续跑**：跑 100 步 → `-cpi` 续 100 步，steps 100–200 与单次跑**逐点一致**（max diff 7.3e-5）。
+- **波形**：`-1` 方波、`-3` 正弦、`-7` 恒定、`-9` 整流正弦在 openelectrode2 上均与解析预期一致。
+- **输出（`99f9b96`）**：GCD 的 `BulkOUT.dat` 后两列改为**施加电荷(e)** 和**电流(e/ps)**（不再是设定电压），
+  表头也按模式区分（`applied_charge/applied_current`）。电流是目标电荷对求解间隔（`freqCal*dt`）的有限差分。
 
 ### 输出
 - GCD 的 `BulkOUT.dat`：前 3 列 = bulk / ave_pos / ave_neg（`ave_*` 为解出的电极电位），
