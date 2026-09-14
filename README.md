@@ -135,6 +135,18 @@ license. See `COPYING` for the full license text and the notices for the
 third-party code included in GROMACS, and `LICENSE` for the license notice of
 this distribution.
 
+## Method reference
+
+The GCD-CPM method used here was introduced in:
+
+> Zeng, L., Wu, T., Ye, T., Mo, T., Qiao, R. & Feng, G. Modeling galvanostatic
+> charge–discharge of nanoporous supercapacitors. *Nature Computational Science*
+> **1**, 725–731 (2021). https://doi.org/10.1038/s43588-021-00153-5
+
+This distribution is based on the publicly-released implementation accompanying
+that work (Code Ocean, https://doi.org/10.24433/co.5990421.V1). If you use the
+GCD-CPM method, please cite the paper above.
+
 ## Attribution
 
 Based on GROMACS 4.6.7, Copyright (c) 1991–2000, University of Groningen, The
