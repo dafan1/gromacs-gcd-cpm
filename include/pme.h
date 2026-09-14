@@ -77,6 +77,9 @@ extern GMX_GCD_THREAD_LOCAL real GCDQ;
  * getChargeOfElectrode(). */
 extern GMX_GCD_THREAD_LOCAL int  gcd_constant_current;
 extern GMX_GCD_THREAD_LOCAL real gcd_nowQset;
+/* [GCD] Applied current (e/ps) for the current step and the MD time step (ps). */
+extern GMX_GCD_THREAD_LOCAL real gcd_nowIset;
+extern GMX_GCD_THREAD_LOCAL real gcd_dt;
 
 typedef real *splinevec[DIM];
 

@@ -5336,8 +5336,16 @@ int gmx_pme_do(gmx_pme_t pme,
          * and GCD use exactly the same waveform definitions. */
         if (gcd_constant_current)
         {
+            /* [GCD] Applied current I = dQ/dt, formed as a finite difference of
+             * the target charge over the charge-solve interval (freqCal MD
+             * steps). Kept for the output columns (see the voltage file). */
+            static GMX_GCD_THREAD_LOCAL real gcd_q_prev = 0.0;
             real gcd_wave_mult = gcdWaveMultiplier(-CPMVoltageMode, CycleStartPosition, CycleEndPosition, index_potential, GCDPstep);
-            gcd_nowQset = GCDQ * gcd_wave_mult;
+            real gcd_q_new     = GCDQ * gcd_wave_mult;
+            real gcd_dtsolve   = (gcd_dt > 0.0) ? (real)freqCal * gcd_dt : 1.0;
+            gcd_nowIset = (gcd_q_new - gcd_q_prev) / gcd_dtsolve;
+            gcd_q_prev  = gcd_q_new;
+            gcd_nowQset = gcd_q_new;
             for (idx=0; idx<NUserSelectGrid; idx++)
             {
                 UserSetCurvePot[idx] = 0.0;
@@ -5466,6 +5474,13 @@ int gmx_pme_do(gmx_pme_t pme,
         }
         PosUserSetOutput = (idxPos > 0) ? accumPosUserSet / idxPos : 0.0;
         NegUserSetOutput = (idxNeg > 0) ? accumNegUserSet / idxNeg : 0.0;
+        /* [GCD] The two "set" output columns carry the applied charge (e) and
+         * current (e/ps) instead of the prescribed potential. */
+        if (gcd_constant_current)
+        {
+            PosUserSetOutput = gcd_nowQset;
+            NegUserSetOutput = gcd_nowIset;
+        }
 
         // printf("Average potential for positive electrodes: %f\n", Phiofelectrode_cc[0]);
         // printf("Average potential for negative electrodes: %f\n", Phiofelectrode_cc[1]);
@@ -5571,7 +5586,16 @@ int gmx_pme_do(gmx_pme_t pme,
 			fseek(BulkPotOut, 0, SEEK_END);
 			if (ftell(BulkPotOut) == 0)
 			{
-				fprintf(BulkPotOut, "# bulk_pot\tave_pos_pot\tave_neg_pot\tset_pos_pot\tset_neg_pot\n");
+				/* [GCD] For constant current the last two columns are the
+				 * applied charge (e) and current (e/ps), not the set potential. */
+				if (gcd_constant_current)
+				{
+					fprintf(BulkPotOut, "# bulk_pot\tave_pos_pot\tave_neg_pot\tapplied_charge\tapplied_current\n");
+				}
+				else
+				{
+					fprintf(BulkPotOut, "# bulk_pot\tave_pos_pot\tave_neg_pot\tset_pos_pot\tset_neg_pot\n");
+				}
 			}
 			fprintf(BulkPotOut,"\n");
 			// fprintf(BulkPotOut,"%.6f\t%.6f\t%.6f  \n",potUnit*externBulkPot/freqOut,externAvePosPot/freqOut,externAveNegPot/freqOut);

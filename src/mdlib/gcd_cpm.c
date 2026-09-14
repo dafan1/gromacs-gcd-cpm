@@ -37,6 +37,10 @@ GMX_GCD_THREAD_LOCAL gmx_large_int_t gcd_current_step = 0;
  */
 GMX_GCD_THREAD_LOCAL int  gcd_constant_current = 0;
 GMX_GCD_THREAD_LOCAL real gcd_nowQset = 0.0;
+/* [GCD] Applied current (dQ/dt, in e/ps) for the current charge-solve step, and
+ * the MD time step (ps), used to form the finite difference. */
+GMX_GCD_THREAD_LOCAL real gcd_nowIset = 0.0;
+GMX_GCD_THREAD_LOCAL real gcd_dt = 0.0;
 
 /*
  * [parallel] Electrode-index <-> atom-index mapping.

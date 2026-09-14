@@ -580,6 +580,9 @@ void do_force_lowlevel(FILE       *fplog,   gmx_large_int_t step,
             fread(&tmpgcd,sizeof(real),1,GCDparameters);
             fread(&GCDQ,sizeof(real),1,GCDparameters);
             GCDPstep=(int)(tmpgcd/ir->delta_t);
+            /* [GCD] publish the MD time step so pme.c can turn the finite
+             * difference of the target charge into a current (e/ps). */
+            gcd_dt = ir->delta_t;
             fread(&NelectrodeAtom,sizeof(int),1,GCDparameters);
             fread(&NelectrodeAtomOuter,sizeof(int),1,GCDparameters);
             fread(&NelectrodeAtomInner,sizeof(int),1,GCDparameters);
