@@ -473,3 +473,25 @@ itptools `cvtBinaryToText` / `cvtTextToBinary` 的等价物。`bin→txt→bin` 
 CPM 路径每步只有 3 次 ~7840 doubles 的 `gmx_sum`（`PotRealTemp`、`PotRec`、`ElectrodeQ`）
 + 标量；PME 标准通讯（redist/FFT）~4.5 s/700 步。归约开销相对总时长可忽略。
 真正的问题是**冗余内存访问**，不是 MPI 通讯。
+
+### ntmpi 扩展曲线（MXENE 10V_350K_7，1000 步，`-resetstep 300`，`ntomp1`）
+| ntmpi | wall(s) | 加速 | ns/day | pot/10 | matvec/10 | force/10 |
+|---|---|---|---|---|---|---|
+| 1 | 310.3 | 1.00× | 0.98 | 0.809 | 0.491 | 2.895 |
+| 2 | 94.3 | 3.29× | 3.21 | 0.399 | 0.245 | 0.519 |
+| 4 | 57.8 | 5.37× | 5.23 | 0.262 | 0.131 | 0.302 |
+| **8** | **42.6** | **7.28×** | **7.10** | 0.150 | 0.080 | 0.176 |
+| 16 | 59.2 | 5.24× | 5.10 | 0.123 | 0.128 | 0.151 |
+
+- **n8 是本机（16 核）最优（7.28×）；n16 回退到 5.24×。**
+- **CPM 代码在 n16 仍在缩小**（pot 0.150→0.123、force 0.176→0.151），所以 n16 回退**不是 CPM 的锅**；
+  回退在**非-CPM 的 PME**（PME mesh 39.6→54.4 s，DD 通信/负载）；系统偏小（683 原子/rank）。
+- CPM 里仅剩的**被每 rank 复制**的工作是倒空间插值 `getPhiKOfElectrodeDist`（每个 rank 遍历
+  全部 7840 个站点，只有本地 grid core 有贡献），拟合约占 **pot 的 9%**（总时间 ~2.4%），
+  可按站点切分但 ROI 很低。
+- **结论**：CPM 已基本并行干净（pot/matvec/force 都能到 n16）；要在超算推更多 rank，
+  需要**更大的体系**（每 rank 原子数够多）摊薄 DD 开销，或调 DD 参数
+  （`-dd`、`-dlb`、`fourierspacing`、`nstlist`）。
+- 另：`ntmpi` 与 `ntomp` 争抢同一批核心；本机建议直接 `ntmpi8 ntomp1`。
+  （GROMACS 自身 PME 的 OpenMP 在 ntomp>1 下逐位一致，但 CPM 循环目前仍是每 rank 单线程；
+  给它们加 OpenMP 需要处理 `__thread` 状态与 OpenMP worker 不共享的问题，风险较大，暂缓。）
