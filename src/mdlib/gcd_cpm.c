@@ -1079,7 +1079,8 @@ void getChargeOfElectrode(gmx_pme_t pme, t_commrec *cr, int NUserSelectGrid, flo
 		{
 			for (ii = 0; ii < dim; ii++)
 			{
-				ElectrodeCharge_ext[i] += inv_MatrixA[i * dim + ii] * VectorB_ext[ii];
+				/* inv_MatrixA holds only rows [i0, i1) (memory split). */
+				ElectrodeCharge_ext[i] += inv_MatrixA[(i - i0) * dim + ii] * VectorB_ext[ii];
 			}
 		}
 	}

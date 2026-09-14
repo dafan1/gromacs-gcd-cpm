@@ -4406,7 +4406,18 @@ int gmx_pme_do(gmx_pme_t pme,
          * (GCD) the N+2 system. The matrix file must match this size. */
         int dim = NUserSelectGrid + (gcd_constant_current ? 2 : 1);
 
-        inv_MatrixA = CreateVector2Float(dim * dim);
+        /* [parallel] Memory split: each rank keeps only the inverse-matrix rows
+         * that it solves in getChargeOfElectrode() (rows [mat_row0, mat_row1)
+         * of the mat_nrow solution rows). Per-rank memory drops from dim^2 to
+         * about dim^2/nranks (MXENE N+1: 245 MB -> ~245/nranks MB). The same
+         * row range is recomputed in getChargeOfElectrode(). */
+        int mat_nrow    = gcd_constant_current ? dim : NUserSelectGrid;
+        int mat_rowsper = (mat_nrow + cr->nnodes - 1) / cr->nnodes;
+        int mat_row0    = cr->nodeid * mat_rowsper;
+        int mat_row1    = mat_row0 + mat_rowsper;
+        if (mat_row0 > mat_nrow) mat_row0 = mat_nrow;
+        if (mat_row1 > mat_nrow) mat_row1 = mat_nrow;
+        inv_MatrixA = CreateVector2Float((mat_row1 > mat_row0 ? mat_row1 - mat_row0 : 1) * dim);
 
 		/* [parallel] Read the whole file in ONE fread (instead of one fread per
 		 * element) and permute it into the electrode-ID order. A broadcast is
@@ -4429,8 +4440,7 @@ int gmx_pme_do(gmx_pme_t pme,
 		}
 		 */
 		{
-			float *tmpM = CreateVector2Float(dim * dim);
-			size_t nread;
+			float *rowbuf = CreateVector2Float(dim);
 			if((getMatrixA = fopen(gcd_matrix_file,"rb")) == NULL)
 			{
 				gmx_fatal(FARGS, "GCD/CPM: %s cannot be loaded.", gcd_matrix_file);
@@ -4454,26 +4464,30 @@ int gmx_pme_do(gmx_pme_t pme,
 							  gcd_constant_current ? "N+2" : "N+1");
 				}
 			}
-			nread = fread(tmpM, sizeof(float), (size_t)dim * dim, getMatrixA);
-			fclose(getMatrixA);
-			if (nread != (size_t)dim * dim)
-			{
-				gmx_fatal(FARGS, "GCD/CPM: %s is too short.", gcd_matrix_file);
-			}
-			/* The file is stored row-major in record order; permute it into the
-			 * electrode-ID order used by the solver. For the two extra
-			 * constraint rows (GCD), UserElectrodeID[N]=N and [N+1]=N+1 were
-			 * set above, so UserElectrodeID[idx] is valid for all idx < dim. */
+			/* [parallel] Stream the file row by row and keep only the local rows.
+			 * The file is row-major in record order; file row idx is the solver
+			 * row UserElectrodeID[idx] (the extra rows N, N+1 map to themselves),
+			 * and file column index is the solver column UserElectrodeID[index].
+			 * Only rows [mat_row0, mat_row1) are stored, so the peak memory is
+			 * one file row plus the local slice (instead of the whole matrix). */
 			for (idx = 0; idx < dim; idx++)
 			{
-				ElectrodeIDtempi = (idx < NUserSelectGrid) ? UserElectrodeID[idx] : idx;
-				for (index = 0; index < dim; index++)
+				int r = (idx < NUserSelectGrid) ? UserElectrodeID[idx] : idx;
+				if (fread(rowbuf, sizeof(float), (size_t)dim, getMatrixA) != (size_t)dim)
 				{
-					ElectrodeIDtempj = (index < NUserSelectGrid) ? UserElectrodeID[index] : index;
-					inv_MatrixA[ElectrodeIDtempi * dim + ElectrodeIDtempj] = tmpM[idx * dim + index];
+					gmx_fatal(FARGS, "GCD/CPM: %s is too short (row %d).", gcd_matrix_file, idx);
+				}
+				if (r >= mat_row0 && r < mat_row1)
+				{
+					for (index = 0; index < dim; index++)
+					{
+						int c = (index < NUserSelectGrid) ? UserElectrodeID[index] : index;
+						inv_MatrixA[(r - mat_row0) * dim + c] = rowbuf[index];
+					}
 				}
 			}
-			sfree(tmpM);
+			fclose(getMatrixA);
+			sfree(rowbuf);
 			if (MASTER(cr))
 			{
 			printf("=============== Loading %s, done! ===============\n", gcd_matrix_file);
