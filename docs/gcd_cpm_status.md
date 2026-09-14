@@ -31,6 +31,7 @@
 ## 3. Git 历史（远端 `origin/main` = 最新）
 
 ```
+adf2eb2 Memory-split the inverse-matrix load (per-rank rows)
 4e0576c Parallelize getChargeOfElectrode (row-split matvec + reduction)
 41fc1ac g_gcd_rawmatrix: OpenMP + itptools fast math and dx cache
 10cbdef g_gcd_rawmatrix: use the project defaults and record validation
@@ -103,8 +104,8 @@ b5f4742 Validate the GCD/CPM electrode-site assumption
 
 ## 8. 未做 / 待办
 
-1. ~~**矩阵求解（`getChargeOfElectrode`）未并行**~~ **已解决**（见 §17）：按行切分 + `gmx_sumd` 归约，
-   ntmpi8 从回退变成 7.25×。矩阵仍每 rank 复制（内存未切分），后续可再切内存。
+1. ~~**矩阵求解（`getChargeOfElectrode`）未并行**~~ **已解决**（见 §17）：按行切分 + `gmx_sumd` 归约
+   （ntmpi8 从回退变成 7.25×），矩阵也按行**内存切分**（每 rank 245/nranks MB）。
 2. **`getPhiOfElectrodeRerun` 未并行**：但当前根本不被调用（预留）。
 3. **性能/扩展性**：小体系 PME 主导、看不出加速；大体系（MXENE）多 rank 有效。
 4. **非恒等映射**已按逻辑实现，MXENE 实测通过；但缺少"同一物理体系、不同记录序结果应相同"的严格对照测试。
@@ -460,7 +461,13 @@ itptools `cvtBinaryToText` / `cvtTextToBinary` 的等价物。`bin→txt→bin` 
 
 - `matvec` 现在随 rank 缩小（0.498→0.139→0.094）。
 - **ntmpi8 从"回退"变成 7.25×**（修复前 n8 比 n4 慢，现在 n8 明显更快）。
-- 每 rank 内存仍是 245 MB（矩阵未切分）；后续可再切内存。
+
+### 内存切分（`adf2eb2`）
+矩阵装载改为**逐行流式读取**，每个 rank 只保留自己那段行 `[mat_row0, mat_row1)`（按同一公式
+`rows_per=(nrow+nranks-1)/nranks`），`getChargeOfElectrode` 用 `(i-i0)` 索引本地行。
+每 rank 矩阵内存从 `dim²` 降到约 `dim²/nranks`（MXENE N+1：245 MB → 245/nranks MB），
+对真实 MPI（每节点一个进程）有意义。**逐位一致**（step-0 电荷 max diff = 0），运行时间不变
+（thread-MPI 下进程总内存仍 ~245 MB + 开销，未出现 nranks×245 MB 的膨胀）。
 
 ### 通讯不是瓶颈
 CPM 路径每步只有 3 次 ~7840 doubles 的 `gmx_sum`（`PotRealTemp`、`PotRec`、`ElectrodeQ`）
