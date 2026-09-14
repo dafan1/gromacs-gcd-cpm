@@ -57,7 +57,7 @@ extern void force_callzDD(gmx_pme_t pme, rvec *xpp, rvec *fpp, real *qpp, int ho
 					   real rcutoff, matrix box, real ewaldcoeff, int NUserSelectGrid,
 					   real *UserSelectPosition, real *Qglob);
 
-extern void getChargeOfElectrode(gmx_pme_t pme, int NUserSelectGrid, float  *inv_MatrixA, real *externElectrodePot, double *externElectrodeCharge, real *chargeA, real *Phiofelectrode_cc);
+extern void getChargeOfElectrode(gmx_pme_t pme, t_commrec *cr, int NUserSelectGrid, float  *inv_MatrixA, real *externElectrodePot, double *externElectrodeCharge, real *chargeA, real *Phiofelectrode_cc);
 
 /* [GCD] Scalar waveform multiplier shared by the CPM (voltage) and GCD
  * (charge/current) waveforms. waveMode is the shape index 1..9 (the absolute

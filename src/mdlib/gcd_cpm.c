@@ -929,8 +929,24 @@ real gcdWaveMultiplier(int waveMode, real cycleStart, real cycleEnd, int index_p
  * NUserSelectGrid + 2) for the constant-current (GCD) constraint. It is kept
  * for reference only and has been replaced by the _ext formulation below.
  */
-void getChargeOfElectrode(gmx_pme_t pme, int NUserSelectGrid, float *inv_MatrixA, real *externElectrodePot, double *externElectrodeCharge, real *chargeA, real *Phiofelectrode_cc)
+void getChargeOfElectrode(gmx_pme_t pme, t_commrec *cr, int NUserSelectGrid, float *inv_MatrixA, real *externElectrodePot, double *externElectrodeCharge, real *chargeA, real *Phiofelectrode_cc)
 {
+	/* [parallel] Row-split of the matrix-vector product. Each rank computes a
+	 * contiguous slice of the solution rows; the partial results are reduced
+	 * with gmx_sumd so every rank ends up with the full solution. This avoids
+	 * replicating the O(N^2) matvec on every rank, which saturated the memory
+	 * bandwidth and made higher -ntmpi slower. */
+	int rank   = 0;
+	int nranks = 1;
+	if (cr != NULL)
+	{
+		rank   = cr->nodeid;
+		nranks = cr->nnodes;
+	}
+	if (nranks < 1)
+	{
+		nranks = 1;
+	}
 	// static double *ElectrodeCharge;
 	// static double *ElectrodeChargeplus2;
 	// static double *VectorBplus2; /* for constant current */
@@ -1052,13 +1068,27 @@ void getChargeOfElectrode(gmx_pme_t pme, int NUserSelectGrid, float *inv_MatrixA
 	 * charges). GCD also needs the two extra rows, which hold the solved
 	 * electrode potentials that are reported as output. */
 	int nrow = gcd_constant_current ? dim : NUserSelectGrid;
-    for (i = 0; i < nrow; i++)
-    {
-        for (ii = 0; ii < dim; ii++)
-        {
-            ElectrodeCharge_ext[i] += inv_MatrixA[i * dim + ii] * VectorB_ext[ii];
-        }
-    }
+	/* [parallel] Each rank computes a contiguous slice [i0, i1) of the rows. */
+	{
+		int rows_per = (nrow + nranks - 1) / nranks;
+		int i0       = rank * rows_per;
+		int i1       = i0 + rows_per;
+		if (i0 > nrow) i0 = nrow;
+		if (i1 > nrow) i1 = nrow;
+		for (i = i0; i < i1; i++)
+		{
+			for (ii = 0; ii < dim; ii++)
+			{
+				ElectrodeCharge_ext[i] += inv_MatrixA[i * dim + ii] * VectorB_ext[ii];
+			}
+		}
+	}
+	/* [parallel] Reduce the partial rows; afterwards every rank holds the
+	 * full solution, so the output below stays replicated as before. */
+	if (nranks > 1)
+	{
+		gmx_sumd(nrow, ElectrodeCharge_ext, cr);
+	}
 
 	/* [GCD] The two extra unknowns are the solved electrode potentials. The
 	 * original assignment is kept commented just below. */

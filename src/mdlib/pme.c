@@ -5358,7 +5358,7 @@ int gmx_pme_do(gmx_pme_t pme,
 								potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut, cr);
 			gcd_t_pot += gmx_gettime() - _gcdt0;
 			_gcdt0 = gmx_gettime();
-			getChargeOfElectrode(pme, NUserSelectGrid, inv_MatrixA, potElectrodeOut, externElectrodeCharge, Qglob, Phiofelectrode_cc);
+			getChargeOfElectrode(pme, cr, NUserSelectGrid, inv_MatrixA, potElectrodeOut, externElectrodeCharge, Qglob, Phiofelectrode_cc);
 			gcd_t_matvec += gmx_gettime() - _gcdt0;
 			for (index = 0; index < homenr; index++)
 			{
@@ -5381,7 +5381,7 @@ int gmx_pme_do(gmx_pme_t pme,
 			getPhiOfElectrode(pme, grid, atc, atcForSpline, rcutoff, box, ewaldcoeff, NUserSelectGrid, UserSelectPosition, UserSetCurvePot, potElectrodeOut, potElectrodeRealOut, potElectrodeRecOut);
 			gcd_t_pot += gmx_gettime() - _gcdt0;
 			_gcdt0 = gmx_gettime();
-			getChargeOfElectrode(pme, NUserSelectGrid, inv_MatrixA, potElectrodeOut, externElectrodeCharge, Qglob, Phiofelectrode_cc);
+			getChargeOfElectrode(pme, cr, NUserSelectGrid, inv_MatrixA, potElectrodeOut, externElectrodeCharge, Qglob, Phiofelectrode_cc);
 			gcd_t_matvec += gmx_gettime() - _gcdt0;
 			/* [parallel] Map the record-order charges back to the atoms. */
 			for (rec = 0; rec < NUserSelectGrid; rec++)
