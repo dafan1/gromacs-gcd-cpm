@@ -138,7 +138,13 @@ this distribution.
 ## Attribution
 
 Based on GROMACS 4.6.7, Copyright (c) 1991–2000, University of Groningen, The
-Netherlands; Copyright (c) 2001–2013, the GROMACS development team. The
-GCD-CPM method and its original implementation are the work of their
-respective authors. If you use this code in published work, please cite the
-GCD-CPM method and GROMACS.
+Netherlands; Copyright (c) 2001–2013, the GROMACS development team. If you use
+GROMACS in published work, please cite GROMACS.
+
+## Disclaimer
+
+This is an **independent** modification of GROMACS. It is not affiliated with,
+endorsed by, or supported by the authors of any earlier GCD-CPM
+implementation, and no such earlier work is responsible for the behavior of
+this code. This distribution is provided as-is and without warranty (see
+`LICENSE`).
