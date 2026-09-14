@@ -12,9 +12,10 @@ The GCD-CPM additions and all modifications in this distribution are a
 derivative work of GROMACS and are therefore distributed under the same
 license, the GNU Lesser General Public License, version 2.1 (LGPL-2.1).
 
-This is an independent modification. It is not affiliated with, endorsed by,
-or supported by the authors of any earlier GCD-CPM implementation, and no
-such earlier work is responsible for the behavior of this code.
+This work is based on the publicly-released GCD-CPM implementation (a
+modification of GROMACS 4.6.7) and is independently extended here. It is not
+affiliated with, endorsed by, or supported by the original authors, and no
+earlier work is responsible for the behavior of this code.
 
 The complete license text, together with the notices for the third-party code
 bundled with GROMACS, is in the file COPYING.

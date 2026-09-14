@@ -143,8 +143,8 @@ GROMACS in published work, please cite GROMACS.
 
 ## Disclaimer
 
-This is an **independent** modification of GROMACS. It is not affiliated with,
-endorsed by, or supported by the authors of any earlier GCD-CPM
-implementation, and no such earlier work is responsible for the behavior of
-this code. This distribution is provided as-is and without warranty (see
-`LICENSE`).
+This work is based on the **publicly-released** GCD-CPM implementation (a
+modification of GROMACS 4.6.7) and is independently extended and maintained
+here. It is **not affiliated with, endorsed by, or supported by** the original
+authors, and no earlier work is responsible for the behavior of this code.
+This distribution is provided as-is and without warranty (see `LICENSE`).
