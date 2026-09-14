@@ -31,6 +31,7 @@
 ## 3. Git 历史（远端 `origin/main` = 最新）
 
 ```
+4e0576c Parallelize getChargeOfElectrode (row-split matvec + reduction)
 41fc1ac g_gcd_rawmatrix: OpenMP + itptools fast math and dx cache
 10cbdef g_gcd_rawmatrix: use the project defaults and record validation
 884195a Add g_gcd_rawmatrix tool (raw electrode matrix A)
@@ -102,7 +103,8 @@ b5f4742 Validate the GCD/CPM electrode-site assumption
 
 ## 8. 未做 / 待办
 
-1. **矩阵求解（`getChargeOfElectrode`）未并行**：每个 rank 复制整份 `inv_MatrixA`（MXENE 245 MB）并做满 O(N²)。ROI 中等（每步 ~12%），要并行需切分矩阵。**暂缓**。
+1. ~~**矩阵求解（`getChargeOfElectrode`）未并行**~~ **已解决**（见 §17）：按行切分 + `gmx_sumd` 归约，
+   ntmpi8 从回退变成 7.25×。矩阵仍每 rank 复制（内存未切分），后续可再切内存。
 2. **`getPhiOfElectrodeRerun` 未并行**：但当前根本不被调用（预留）。
 3. **性能/扩展性**：小体系 PME 主导、看不出加速；大体系（MXENE）多 rank 有效。
 4. **非恒等映射**已按逻辑实现，MXENE 实测通过；但缺少"同一物理体系、不同记录序结果应相同"的严格对照测试。
@@ -433,3 +435,34 @@ itptools `cvtBinaryToText` / `cvtTextToBinary` 的等价物。`bin→txt→bin` 
 `Extract_Electrode_Charges.py`、`Extract_Electrode_Charges_All_2.py`、
 `Memristor_Analysis.py`、`Generate_Inverse_Matrix.py`（参考用，已被 `g_gcd_matrix` 取代），
 附英文 `README.md`（含"记录序≠原子序"的坑）。
+
+## 17. 并行化 `getChargeOfElectrode`（matvec）— 2026-09-13
+
+### 问题
+`Q = inv_MatrixA · V_extern`（O(N²)）原来在每个 rank 上**完全复制**：每个 rank 都读整份
+245 MB 逆矩阵。nranks 份副本同时读 → 内存带宽饱和，`matvec` 时间**随 rank 增长**
+（n1 0.494 → n4 0.534 → n8 0.798 s/10步），导致 **ntmpi8 比 ntmpi4 慢**（3.28× vs 3.58×）。
+（用 `-resetstep 300` 排除热身后的稳态数据；注意之前"1.85×"是拿 `ntmpi1 ntomp4` 当基线，不公平。）
+
+### 修复
+- `getChargeOfElectrode` 增加 `t_commrec *cr` 参数；
+- 每个 rank 只算**连续一段行** `[i0, i1)`（`i0 = rank*(nrow+nranks-1)/nranks`），
+  然后 `gmx_sumd(nrow, ElectrodeCharge_ext, cr)` 归约，得到完整解；
+- **精确无误差**：每行只在一个 rank 上算一次，归约时其它 rank 贡献 0 → 与旧实现逐位相同
+  （已用 step-0 电荷验证，max diff = 0）。
+
+### 实测（MXENE 10V_350K_7，1000 步，`-resetstep 300`，`ntomp1`，窗口 300–1000 步）
+| ntmpi | 修复前 wall | 修复后 wall | 修复前 matvec/10 | 修复后 matvec/10 | 修复前加速 | **修复后加速** | ns/day |
+|---|---|---|---|---|---|---|---|
+| 1 | 324.1 | 325.2 | 0.494 | 0.498 | 1.00× | 1.00× | 0.93 |
+| 4 | 90.6 | **61.6** | 0.534 | **0.139** | 3.58× | **5.28×** | 4.91 |
+| 8 | 98.8 | **44.9** | 0.798 | **0.094** | 3.28× | **7.25×** | 6.74 |
+
+- `matvec` 现在随 rank 缩小（0.498→0.139→0.094）。
+- **ntmpi8 从"回退"变成 7.25×**（修复前 n8 比 n4 慢，现在 n8 明显更快）。
+- 每 rank 内存仍是 245 MB（矩阵未切分）；后续可再切内存。
+
+### 通讯不是瓶颈
+CPM 路径每步只有 3 次 ~7840 doubles 的 `gmx_sum`（`PotRealTemp`、`PotRec`、`ElectrodeQ`）
++ 标量；PME 标准通讯（redist/FFT）~4.5 s/700 步。归约开销相对总时长可忽略。
+真正的问题是**冗余内存访问**，不是 MPI 通讯。
