@@ -444,9 +444,10 @@ g_gcd_couple -grid g -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
 
 - **Box shape**: intermolecular pair distances use GROMACS `pbc_dx`, so
   **triclinic boxes are handled correctly**.  The per-molecule trajectory
-  unwrapping (`msd`/`vacf`/`ngp`) also uses `pbc_dx` and is triclinic-safe;
-  the free-volume probe lattice still assumes an orthorhombic box, and a
-  warning is printed if a triclinic box is used with a non-periodic axis.
+  unwrapping (`msd`/`vacf`/`ngp`) also uses `pbc_dx` and is triclinic-safe,
+  and the free-volume probe lattice spans the full box vectors (reducing to
+  the orthogonal grid for an orthorhombic box).  A warning is printed if a
+  triclinic box is used with a non-periodic axis.
 - **Uniform time step**: the lag axes of `acf`/`vacf`/`msd`/`ngp`/`survival`
   assume a constant frame spacing (taken from the first two frames).
 - **Performance**: the O(N²) kernels (`cn`/`bond` pair counts, `rdf`,

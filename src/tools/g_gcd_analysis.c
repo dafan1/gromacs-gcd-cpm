@@ -2532,13 +2532,28 @@ int main(int argc, char *argv[])
 
             if (o->obs == gcdOBS_FREEVOL)
             {
-                double Lx = fr.box[0][0], Ly = fr.box[1][1], Lz = fr.box[2][2];
-                int    nx = (int)(Lx/probe_dx);
-                int    ny = (int)(Ly/probe_dx);
-                int    nz = (int)(Lz/probe_dx);
+                /* Probe lattice spanning the (possibly triclinic) box:
+                 * fractional positions are mapped through the full box
+                 * vectors, which reduces to the orthogonal grid for an
+                 * orthorhombic box. */
+                rvec   b0, b1, b2;
+                double Lx, Ly, Lz;
+                int    nx, ny, nz;
                 int    ix, iy, iz, aa, k;
                 double rr  = atom_r + probe_r;
                 double rr2 = rr*rr;
+                for (k = 0; k < 3; k++)
+                {
+                    b0[k] = fr.box[0][k];
+                    b1[k] = fr.box[1][k];
+                    b2[k] = fr.box[2][k];
+                }
+                Lx = sqrt(b0[0]*b0[0] + b0[1]*b0[1] + b0[2]*b0[2]);
+                Ly = sqrt(b1[0]*b1[0] + b1[1]*b1[1] + b1[2]*b1[2]);
+                Lz = sqrt(b2[0]*b2[0] + b2[1]*b2[1] + b2[2]*b2[2]);
+                nx = (int)(Lx/probe_dx);
+                ny = (int)(Ly/probe_dx);
+                nz = (int)(Lz/probe_dx);
                 if (nx < 1) nx = 1;
                 if (ny < 1) ny = 1;
                 if (nz < 1) nz = 1;
@@ -2547,18 +2562,22 @@ int main(int argc, char *argv[])
 #endif
                 for (ix = 0; ix < nx; ix++)
                 {
-                    rvec p;
-                    p[0] = (ix + 0.5)*Lx/nx;
+                    double fx = (ix + 0.5)/nx;
                     for (iy = 0; iy < ny; iy++)
                     {
-                        p[1] = (iy + 0.5)*Ly/ny;
+                        double fy = (iy + 0.5)/ny;
                         for (iz = 0; iz < nz; iz++)
                         {
+                            rvec   p;
+                            double fz = (iz + 0.5)/nz;
                             int    isfree = 1;
                             long   cell = 0;
                             double coord[GCD_MAXDIM];
                             int    d;
-                            p[2] = (iz + 0.5)*Lz/nz;
+                            for (k = 0; k < 3; k++)
+                            {
+                                p[k] = fx*b0[k] + fy*b1[k] + fz*b2[k];
+                            }
                             if (!gcd_region_inside(reg, p))
                             {
                                 continue;
