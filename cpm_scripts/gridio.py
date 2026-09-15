@@ -13,16 +13,17 @@ library.
 import os
 import struct
 
-HDR = 8 + 28 + 72   # magic + 7 int32 + 9 double
+HDR = 8 + 40 + 72   # magic + 10 int32 + 9 double
 
 
 def _read_header(f):
     magic = f.read(8)
     if magic != b"GCDGRID1":
         raise ValueError("not a GCDGRID1 file: %r" % magic)
-    pnx, pny, pnz, six, siy, siz, order = struct.unpack("<7i", f.read(28))
+    (pnx, pny, pnz, nkx, nky, nkz, six, siy, siz, order) = \
+        struct.unpack("<10i", f.read(40))
     box = struct.unpack("<9d", f.read(72))
-    return pnx, pny, pnz, six, siy, siz, order, box
+    return (pnx, pny, pnz, nkx, nky, nkz, six, siy, siz, order, box)
 
 
 def _rank_files(prefix):
@@ -46,11 +47,12 @@ def read_grid(prefix):
         with open(fn, "rb") as f:
             hdrs.append(_read_header(f))
 
-    gx = max(h[3] + h[0] for h in hdrs)
-    gy = max(h[4] + h[1] for h in hdrs)
-    gz = max(h[5] + h[2] for h in hdrs)
-    order = hdrs[0][6]
-    box = hdrs[0][7]
+    gx = max(h[6] + h[0] for h in hdrs)
+    gy = max(h[7] + h[1] for h in hdrs)
+    gz = max(h[8] + h[2] for h in hdrs)
+    order = hdrs[0][9]
+    box = hdrs[0][10]
+    nkx, nky, nkz = hdrs[0][3], hdrs[0][4], hdrs[0][5]
 
     nrecs = []
     for fn, h in zip(files, hdrs):
@@ -63,7 +65,7 @@ def read_grid(prefix):
         g = [0.0] * (gx * gy * gz)
         step = time = 0
         for fn, h in zip(files, hdrs):
-            pnx, pny, pnz, six, siy, siz, order, box = h
+            (pnx, pny, pnz, nkx, nky, nkz, six, siy, siz, order, box) = h
             npn = pnx * pny * pnz
             with open(fn, "rb") as f:
                 f.seek(HDR + r * (16 + 4 * npn))
@@ -77,7 +79,7 @@ def read_grid(prefix):
                     gbase = (gix * gy + giy) * gz + siz
                     g[gbase:gbase + pnz] = vals[sbase:sbase + pnz]
         recs.append((step, time, g))
-    return gx, gy, gz, order, box, recs
+    return gx, gy, gz, nkx, nky, nkz, order, box, recs
 
 
 def phi_z(gx, gy, gz, order, box, recs, pot_unit=0.010364272):

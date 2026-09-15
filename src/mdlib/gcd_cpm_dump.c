@@ -103,6 +103,7 @@ void gcd_dump_write(const char *prefix, long long step, double time,
 
 void gcd_grid_dump_write(const char *prefix, long long step, double time,
                          int pnx, int pny, int pnz,
+                         int nkx, int nky, int nkz,
                          int six, int siy, int siz, int order,
                          const double box[9], const real *grid)
 {
@@ -145,6 +146,9 @@ void gcd_grid_dump_write(const char *prefix, long long step, double time,
         fwrite(&pnx, sizeof(int), 1, fp);
         fwrite(&pny, sizeof(int), 1, fp);
         fwrite(&pnz, sizeof(int), 1, fp);
+        fwrite(&nkx, sizeof(int), 1, fp);
+        fwrite(&nky, sizeof(int), 1, fp);
+        fwrite(&nkz, sizeof(int), 1, fp);
         fwrite(&six, sizeof(int), 1, fp);
         fwrite(&siy, sizeof(int), 1, fp);
         fwrite(&siz, sizeof(int), 1, fp);

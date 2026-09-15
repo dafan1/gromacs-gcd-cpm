@@ -92,7 +92,7 @@ set(GMX_TOOLS_PROGRAMS
     g_velacc g_clustsize g_mdmat g_wham g_sigeps g_bar
     g_membed g_pme_error g_rmsdist g_rotmat g_options
     g_dos    g_hydorder  g_densorder g_dyecoupl g_sans
-    g_gcd_matrix g_gcd_convert g_gcd_rawmatrix g_gcd_analysis g_gcd_electrode
+    g_gcd_matrix g_gcd_convert g_gcd_rawmatrix g_gcd_analysis g_gcd_electrode g_gcd_couple
     )
 
 set(GMX_TOOLS_PROGRAMS_NOT_FOR_INSTALLATION

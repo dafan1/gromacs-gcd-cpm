@@ -7,8 +7,8 @@ prefix = sys.argv[1] if len(sys.argv) > 1 else "gdump"
 if prefix.endswith(".grid"):
     prefix = prefix[:-5]
 
-gx, gy, gz, order, box, recs = gridio.read_grid(prefix)
-print("dims", gx, gy, gz, "order", order, "records", len(recs))
+gx, gy, gz, nkx, nky, nkz, order, box, recs = gridio.read_grid(prefix)
+print("dims", gx, gy, gz, "nk", nkx, nky, nkz, "order", order, "records", len(recs))
 print("box diag", round(box[0], 4), round(box[4], 4), round(box[8], 4))
 if recs:
     step, time, g = recs[-1]

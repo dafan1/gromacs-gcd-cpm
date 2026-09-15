@@ -48,11 +48,14 @@ void gcd_dump_write(const char *prefix, long long step, double time,
                     const real *pos, const real *q, const real *phi);
 
 /* Append one potential-grid snapshot to <prefix>.grid (PME grid layout,
- * grid[(ix*pny+iy)*pnz+iz]).  Header: magic "GCDGRID1", dims/offsets/order,
- * box (9 doubles).  Record: step, time, float32 grid[pnx*pny*pnz].
- * Single rank only for now (the grid is rank-local). */
+ * grid[(ix*pny+iy)*pnz+iz]).  Header: magic "GCDGRID1", pmegrid dims,
+ * FFT dims (nkx/nky/nkz), offsets, order, box (9 doubles).
+ * Record: step, time, float32 grid[pnx*pny*pnz].
+ * Under DD every rank writes its own <prefix>.r<rank>.grid (rank-local grid)
+ * with the offsets in the header, for the reader to stitch. */
 void gcd_grid_dump_write(const char *prefix, long long step, double time,
                          int pnx, int pny, int pnz,
+                         int nkx, int nky, int nkz,
                          int six, int siy, int siz, int order,
                          const double box[9], const real *grid);
 

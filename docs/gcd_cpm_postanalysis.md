@@ -347,12 +347,13 @@ record:  int64 step; double time(ps); float q[nrec](e); float phi[nrec](V)
 写入 `<prefix>.grid`（自描述二进制，体积大）：
 
 ```
-header:  char magic[8]="GCDGRID1"; int32 pnx,pny,pnz; int32 start_ix,start_iy,start_iz;
-         int32 order; double box[9]
+header:  char magic[8]="GCDGRID1"; int32 pnx,pny,pnz; int32 nkx,nky,nkz;
+         int32 start_ix,start_iy,start_iz; int32 order; double box[9]
 record:  int64 step; double time(ps); float grid[pnx*pny*pnz]
 ```
 
-- 网格布局同 PME：`grid[(ix*pny+iy)*pnz+iz]`；单位为内部单位，转伏特乘 `potUnit=0.010364272`。
+- 网格布局同 PME：`grid[(ix*pny+iy)*pnz+iz]`；`nkx/y/z` 是 FFT 网格维度（间距 = box/nk，
+  偏移 `order/2-1`），用于把坐标映射到网格索引。单位为内部单位，转伏特乘 `potUnit=0.010364272`。
 - 续跑追加；fresh run 重建。
 - **DD**：PME 网格是 rank-local；`-ntmpi>1` 时每个 rank 写 `<prefix>.r<rank>.grid`，
   读取器按 header 里的 `start_ix/y/z` 偏移拼接。
@@ -414,7 +415,23 @@ pmf_profile.py --grid g ion.dens.dat -o pmf -T 350
 - 网格读取/拼接复用 `gridio.py`（支持 DD）。
 - 验证（MXENE，10 帧）：φ(z)∈[−1.84, +2.04] V，PMF 正常输出。
 
-### 6.8 待确认
+### 6.8 电势网格三维插值 PMF（`g_gcd_couple`）
+
+把电势网格在**每个离子的实际位置**做三维插值（三线性，周期包裹），统计离子数 vs 电势：
+
+```
+g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
+             -o couple -nbin 60 -low -3 -up 3 [-b 0] [-e -1] [-cen 2] [-molmode 0]
+```
+
+- 网格→坐标映射：间距 `box/nk`，偏移 `order/2-1`（网格 header 现含 `nkx/nky/nkz`）。
+- 输出 `<o>.pmf.dat`（`phi(V) count density`）与 `<o>.pot.dat`（`step time mean_phi(V)`）。
+- 复用 `gcd_analysis` 的选分子/质心（`-ref`/`-cen`/`-molmode`）。
+- 验证（MXENE，10 帧，1544 离子）：逐帧平均电势 ≈ −0.68 V，直方图总计数 = 离子数×帧数。
+- 限制：读单 rank 的 `<prefix>.grid`；DD 需先拼接（`gridio.py`）或用面内平均的
+  `pmf_profile.py`。
+
+### 6.9 待确认
 
 - 体相电势网格的体量（是否值得落盘，还是只在需要时开）。
 - 输出频率（复用 `OutQfreq`/`freqOut` 还是独立开关）。
@@ -599,7 +616,8 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 - `-cpmdumpgrid <prefix>`：PME 电势网格落盘；单 rank 写 `<prefix>.grid`，DD 写
   `<prefix>.r<rank>.grid`，`cpm_scripts/gridio.py` 拼接读取；`-ntmpi 1/2/4` 结果一致。
 - 电极-离子耦合：`cpm_scripts/couple_profiles.py`（剖面相关）、
-  `cpm_scripts/pmf_profile.py`（φ(z) → 离子密度 vs 电势、PMF）。
+  `cpm_scripts/pmf_profile.py`（面内平均 φ(z) → PMF）、
+  `g_gcd_couple`（网格在离子位置的三维插值 → PMF）。
 
 ### 待办（后续阶段）
 - P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
@@ -608,6 +626,5 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。
 - 局部分子参考系、跟随中心（`-cyl-center-group`）。
 - 拓扑键（`F_BONDS`）/ 几何缔合判据（§3.6）。
-- 电极量深化：电势网格在离子位置的直接三维插值（当前 PMF 用面内平均的 φ(z)）；
-  电极原子受力 / 局域电场落盘。
+- 电极量深化：`g_gcd_couple` 支持 DD 网格（先拼接）；电极原子受力 / 局域电场落盘。
 

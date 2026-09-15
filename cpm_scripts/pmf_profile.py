@@ -25,7 +25,7 @@ POT_UNIT = 0.010364272
 def read_grid_zprofile(prefix):
     if prefix.endswith(".grid"):
         prefix = prefix[:-5]
-    gx, gy, gz, order, box, recs = gridio.read_grid(prefix)
+    gx, gy, gz, nkx, nky, nkz, order, box, recs = gridio.read_grid(prefix)
     zs, phi = gridio.phi_z(gx, gy, gz, order, box, recs)
     return zs, phi, len(recs)
 
