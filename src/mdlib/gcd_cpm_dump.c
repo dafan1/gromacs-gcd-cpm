@@ -19,8 +19,10 @@
 
 /* Set from the mdrun option -cpmdump (defined in src/kernel/mdrun.c). */
 char *gcd_dump_file = NULL;
+char *gcd_griddump_file = NULL;
 
 static const char GCD_DUMP_MAGIC[8] = { 'G','C','D','D','U','M','P','1' };
+static const char GCD_GRID_MAGIC[8] = { 'G','C','D','G','R','I','D','1' };
 
 void gcd_dump_write(const char *prefix, long long step, double time,
                     int nrec, const int *recid, const int *grp,
@@ -94,6 +96,68 @@ void gcd_dump_write(const char *prefix, long long step, double time,
     {
         float pf = (float)phi[i];
         fwrite(&pf, sizeof(float), 1, fp);
+    }
+
+    fclose(fp);
+}
+
+void gcd_grid_dump_write(const char *prefix, long long step, double time,
+                         int pnx, int pny, int pnz,
+                         int six, int siy, int siz, int order,
+                         const double box[9], const real *grid)
+{
+    char   fn[1024];
+    FILE  *fp;
+    long   npn = (long)pnx*pny*pnz;
+    long   i;
+    int    need_header;
+
+    if (prefix == NULL || prefix[0] == '\0')
+    {
+        return;
+    }
+
+    snprintf(fn, sizeof(fn), "%s.grid", prefix);
+
+    fp = fopen(fn, (step > 0) ? "ab+" : "wb+");
+    if (fp == NULL)
+    {
+        gmx_fatal(FARGS, "GCD/CPM grid dump: cannot open '%s'.", fn);
+    }
+
+    if (step > 0)
+    {
+        if (fseek(fp, 0, SEEK_END) != 0)
+        {
+            fclose(fp);
+            gmx_fatal(FARGS, "GCD/CPM grid dump: cannot seek in '%s'.", fn);
+        }
+        need_header = (ftell(fp) == 0);
+    }
+    else
+    {
+        need_header = 1;
+    }
+
+    if (need_header)
+    {
+        fwrite(GCD_GRID_MAGIC, sizeof(char), sizeof(GCD_GRID_MAGIC), fp);
+        fwrite(&pnx, sizeof(int), 1, fp);
+        fwrite(&pny, sizeof(int), 1, fp);
+        fwrite(&pnz, sizeof(int), 1, fp);
+        fwrite(&six, sizeof(int), 1, fp);
+        fwrite(&siy, sizeof(int), 1, fp);
+        fwrite(&siz, sizeof(int), 1, fp);
+        fwrite(&order, sizeof(int), 1, fp);
+        fwrite(box, sizeof(double), 9, fp);
+    }
+
+    fwrite(&step, sizeof(long long), 1, fp);
+    fwrite(&time, sizeof(double), 1, fp);
+    for (i = 0; i < npn; i++)
+    {
+        float vf = (float)grid[i];
+        fwrite(&vf, sizeof(float), 1, fp);
     }
 
     fclose(fp);

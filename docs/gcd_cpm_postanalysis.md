@@ -341,13 +341,23 @@ record:  int64 step; double time(ps); float q[nrec](e); float phi[nrec](V)
 - `-ntmpi 1` vs `-ntmpi 4` 的 step-0 记录 max |Δq|≈1e-13、|Δφ|=0；
 - 5 步 + 续跑 5 步 → 记录 6→12 条、单一 header、step 连续。
 
-### 6.4 仍待补的运行时原始输出
+### 6.4 体相电势网格：`-cpmdumpgrid <prefix>`（已实现，单 rank）
 
-| 数据 | 来源 | 备注 |
-|---|---|---|
-| 逐电极点**电流** | 电荷对时间差分 | 分析端可由 dump 的电荷差分得到 |
-| 体相**电势网格** | `pme.c` 的 bulk 电势 | 体积大，需独立开关 + 可选降采样 |
-| 逐原子电荷 | `md->chargeA`（`force.c`） | 可选，用于局域电场 |
+新增 mdrun 开关 `-cpmdumpgrid <prefix>`（空则关闭），在每个电荷求解步把 PME 电势网格
+写入 `<prefix>.grid`（自描述二进制，体积大）：
+
+```
+header:  char magic[8]="GCDGRID1"; int32 pnx,pny,pnz; int32 start_ix,start_iy,start_iz;
+         int32 order; double box[9]
+record:  int64 step; double time(ps); float grid[pnx*pny*pnz]
+```
+
+- 网格布局同 PME：`grid[(ix*pny+iy)*pnz+iz]`；单位为内部单位，转伏特乘 `potUnit=0.010364272`。
+- 续跑追加；fresh run 重建。
+- **限制**：PME 网格是 rank-local，当前**仅支持 `-ntmpi 1`**（`-ntmpi>1` 打印一次警告并跳过）。
+- 读取器：`cpm_scripts/read_grid.py`。
+
+仍待补：DD 下的网格拼接；逐原子电荷（`md->chargeA`，可选，用于局域电场）。
 
 ### 6.5 分析端 `g_gcd_electrode`（已实现）
 
@@ -371,7 +381,23 @@ g_gcd_electrode -dump <prefix> [-o <outprefix>] [-reduce none|acf] [-gk]
 验证（`build/cpm_smoke`，100 步）：`Q_pos≈−Q_neg≈1.4 e`，`I_pos≈−I_neg`，
 故 `C_tot≈0`、`C_pos≈C_neg≈8`，物理自洽。
 
-### 6.6 待确认
+### 6.6 电极-离子耦合（`cpm_scripts/couple_profiles.py`）
+
+把 `g_gcd_analysis` 的**离子密度剖面**与 `g_gcd_electrode -bin` 的**电极电荷剖面**
+在同一坐标上对齐、求相关：
+
+```
+g_gcd_analysis ... -out 'dens=density region=all dims=z ...' -o ion
+g_gcd_electrode -dump <p> -o elec -bin z:28:0:28
+couple_profiles.py ion.dens.dat elec.bins.dat -o couple
+```
+
+- 输出 `couple.dat`（`coord ion elec`）与 `couple.phase.dat`（`elec ion`，散点）；
+  打印重叠区间的 Pearson 相关系数。
+- 验证（MXENE，10 帧）：脚本正确对齐并输出；全局相关≈0（电极电荷只在窄 z 区间非零，
+  接口区耦合应看 `couple.dat`/`phase.dat` 或限制坐标范围）。
+
+### 6.7 待确认
 
 - 体相电势网格的体量（是否值得落盘，还是只在需要时开）。
 - 输出频率（复用 `OutQfreq`/`freqOut` 还是独立开关）。
@@ -551,6 +577,11 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 - 读取/比对脚本：`cpm_scripts/read_dump.py`、`cpm_scripts/cmp_dump.py`。
 - 验证：dump 电荷与 `out_charge.txt` 逐位一致；单/多 rank step-0 一致；续跑追加正常；
   分析器在 100 步 smoke 上给出自洽的 `Q_pos≈−Q_neg`、`C_tot≈0`。
+- 扩展：dump header 增加电极位置；`g_gcd_electrode -bin` 按位置分 bin（表面电荷分布）、
+  `-gk` 给 Green–Kubo 电流自相关积分。
+- `-cpmdumpgrid <prefix>`：PME 电势网格落盘（单 rank，`<prefix>.grid`），
+  `cpm_scripts/read_grid.py` 读取。
+- 电极-离子耦合：`cpm_scripts/couple_profiles.py` 对齐离子密度剖面与电极电荷剖面并求相关。
 
 ### 待办（后续阶段）
 - P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
@@ -559,5 +590,5 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。
 - 局部分子参考系、跟随中心（`-cyl-center-group`）。
 - 拓扑键（`F_BONDS`）/ 几何缔合判据（§3.6）。
-- 运行时逐原子电荷/体相电势网格落盘（§6.4）；电极量与轨迹里离子量的联合分析。
+- 电极量深化：DD 下的网格拼接、逐原子电荷、电势网格在离子位置的插值（PMF）。
 

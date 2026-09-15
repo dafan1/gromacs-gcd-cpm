@@ -35,6 +35,10 @@ extern "C" {
 /* Output prefix set by the -cpmdump mdrun option; NULL or "" disables it. */
 extern char *gcd_dump_file;
 
+/* Output prefix for the (large, opt-in) bulk potential grid dump
+ * (-cpmdumpgrid); NULL or "" disables it. */
+extern char *gcd_griddump_file;
+
 /* Append one record.  Opens/creates the file, writes the header when needed,
  * appends the record and closes the file.  Only the master rank should call
  * this.  nrec/recid/grp/pos are used for the header only (pos has 3*nrec
@@ -42,6 +46,15 @@ extern char *gcd_dump_file;
 void gcd_dump_write(const char *prefix, long long step, double time,
                     int nrec, const int *recid, const int *grp,
                     const real *pos, const real *q, const real *phi);
+
+/* Append one potential-grid snapshot to <prefix>.grid (PME grid layout,
+ * grid[(ix*pny+iy)*pnz+iz]).  Header: magic "GCDGRID1", dims/offsets/order,
+ * box (9 doubles).  Record: step, time, float32 grid[pnx*pny*pnz].
+ * Single rank only for now (the grid is rank-local). */
+void gcd_grid_dump_write(const char *prefix, long long step, double time,
+                         int pnx, int pny, int pnz,
+                         int six, int siy, int siz, int order,
+                         const double box[9], const real *grid);
 
 #ifdef __cplusplus
 }
