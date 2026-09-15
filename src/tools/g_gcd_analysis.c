@@ -101,12 +101,14 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "pos")     == 0) { *o = gcdOBS_POS;     return 0; }
     if (strcmp(s, "rdf")     == 0) { *o = gcdOBS_RDF;     return 0; }
     if (strcmp(s, "orient")  == 0) { *o = gcdOBS_ORIENT;  return 0; }
+    if (strcmp(s, "velocity") == 0) { *o = gcdOBS_VELOCITY; return 0; }
     return 1;
 }
 
 static int obs_ncomp(gcd_obs_t o)
 {
-    return (o == gcdOBS_DIPOLE || o == gcdOBS_CURRENT) ? 3 : 1;
+    return (o == gcdOBS_DIPOLE || o == gcdOBS_CURRENT ||
+            o == gcdOBS_VELOCITY) ? 3 : 1;
 }
 
 static int parse_reduce(const char *s, gcd_reduce_t *r)
@@ -116,6 +118,7 @@ static int parse_reduce(const char *s, gcd_reduce_t *r)
     if (strcmp(s, "acf")  == 0) { *r = gcdRED_ACF;  return 0; }
     if (strcmp(s, "survival") == 0) { *r = gcdRED_SURVIVAL; return 0; }
     if (strcmp(s, "msd")  == 0) { *r = gcdRED_MSD;  return 0; }
+    if (strcmp(s, "vacf") == 0) { *r = gcdRED_VACF; return 0; }
     return 1;
 }
 
@@ -358,6 +361,74 @@ static void gcd_msd_from_traj(const gcd_outdef_t *o, gcd_grid_t *dst,
                     d2 += (b - a)*(b - a);
                 }
                 sum[cell] += d2;
+                den[cell] += 1.0;
+            }
+        }
+        for (bin = 0; bin < spcell; bin++)
+        {
+            dst->acc[(long)lag*spcell + bin] =
+                (den[bin] > 0.0) ? sum[bin]/den[bin] : 0.0;
+        }
+    }
+    sfree(sum);
+    sfree(den);
+}
+
+/* Per-molecule velocity autocorrelation <v(t).v(t+lag)> per spatial cell,
+ * from the stored velocity-centre trajectories. */
+static void gcd_vacf_from_traj(const gcd_outdef_t *o, gcd_grid_t *dst,
+                               int ntime, int nmol, double dt)
+{
+    int        maxlag = ntime/2;
+    long       spcell = o->grid.ncell;
+    gcd_axis_t ax[GCD_MAXDIM + 1];
+    int        d, lag, t, m, k;
+    long       bin;
+    double    *sum = NULL, *den = NULL;
+
+    if (maxlag < 1)
+    {
+        maxlag = 1;
+    }
+    memset(ax, 0, sizeof(ax));
+    strncpy(ax[0].name, "lag", GCD_NAMELEN - 1);
+    ax[0].nbin = maxlag;
+    ax[0].low  = 0.0;
+    ax[0].up   = maxlag*dt;
+    for (d = 0; d < o->grid.ndim; d++)
+    {
+        ax[d + 1] = o->grid.axis[d];
+    }
+    gcd_grid_init(dst, o->grid.ndim + 1, ax, 0, 1, 1);
+    dst->nsample = ntime;
+
+    snew(sum, spcell);
+    snew(den, spcell);
+    for (lag = 0; lag < maxlag; lag++)
+    {
+        int navail = ntime - lag;
+        for (bin = 0; bin < spcell; bin++)
+        {
+            sum[bin] = 0.0;
+            den[bin] = 0.0;
+        }
+        for (t = 0; t < navail; t++)
+        {
+            for (m = 0; m < nmol; m++)
+            {
+                int    cell = o->mbin[t*nmol + m];
+                double c = 0.0;
+                if (cell < 0)
+                {
+                    continue;
+                }
+                for (k = 0; k < 3; k++)
+                {
+                    double a = o->mtraj[((long)t*nmol + m)*3 + k];
+                    double b = o->mtraj[((long)(t + lag)*nmol + m)*3 + k];
+                    c += a*b;
+                }
+                sum[cell] += c;
                 den[cell] += 1.0;
             }
         }
@@ -796,7 +867,7 @@ int main(int argc, char *argv[])
     /* currents need velocities in the trajectory */
     for (i = 0; i < nout; i++)
     {
-        if (outs[i].obs == gcdOBS_CURRENT)
+        if (outs[i].obs == gcdOBS_CURRENT || outs[i].obs == gcdOBS_VELOCITY)
         {
             flags |= TRX_READ_V;
         }
@@ -832,6 +903,11 @@ int main(int argc, char *argv[])
         if (outs[i].reduce == gcdRED_MSD && outs[i].obs != gcdOBS_POS)
         {
             gmx_fatal(FARGS, "reduce=msd requires observable 'pos' (out '%s')",
+                      outs[i].name);
+        }
+        if (outs[i].reduce == gcdRED_VACF && outs[i].obs != gcdOBS_VELOCITY)
+        {
+            gmx_fatal(FARGS, "reduce=vacf requires observable 'velocity' (out '%s')",
                       outs[i].name);
         }
         if (outs[i].obs == gcdOBS_RDF)
@@ -1119,6 +1195,81 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            if (o->reduce == gcdRED_VACF)
+            {
+                if (acc_index + 1 > o->s_alloc)
+                {
+                    int na = (o->s_alloc > 0) ? o->s_alloc : 64;
+                    while (na < acc_index + 1)
+                    {
+                        na *= 2;
+                    }
+                    srenew(o->mtraj, (long)na*ob.nmol*3);
+                    srenew(o->mbin,  (long)na*ob.nmol);
+                    o->s_alloc = na;
+                }
+                for (m = 0; m < ob.nmol; m++)
+                {
+                    rvec   xc;
+                    double coord[GCD_MAXDIM];
+                    double vc[3] = {0.0, 0.0, 0.0}, wsum = 0.0;
+                    long   cell = -1;
+                    int    d, k, aa;
+                    for (k = 0; k < 3; k++)
+                    {
+                        xc[k] = ob.cen[m][k];
+                    }
+                    if (wrap)
+                    {
+                        wrap_into_box(xc, fr.box);
+                    }
+                    if (gcd_region_inside(reg, xc))
+                    {
+                        if (o->ndim > 0)
+                        {
+                            double c3[3];
+                            gcd_coord_transform((gcd_coord_t)coords, xc,
+                                                center, axis, c3);
+                            for (d = 0; d < o->ndim; d++)
+                            {
+                                int comp = gcd_axis_component((gcd_coord_t)coords,
+                                                              o->axis[d].name);
+                                coord[d] = c3[comp];
+                            }
+                            cell = gcd_grid_cell(&o->grid, coord);
+                        }
+                        else
+                        {
+                            cell = 0;
+                        }
+                    }
+                    o->mbin[acc_index*ob.nmol + m] = (int)cell;
+                    for (aa = ob.mol_start[m]; aa < ob.mol_start[m+1]; aa++)
+                    {
+                        int    g = ob.atom[aa];
+                        double w = (com == 1) ? ob.charge[aa]
+                                 : (com == 2) ? ob.mass[aa] : 1.0;
+                        for (k = 0; k < 3; k++)
+                        {
+                            vc[k] += w*fr.v[g][k];
+                        }
+                        wsum += w;
+                    }
+                    if (wsum != 0.0)
+                    {
+                        for (k = 0; k < 3; k++)
+                        {
+                            vc[k] /= wsum;
+                        }
+                    }
+                    for (k = 0; k < 3; k++)
+                    {
+                        o->mtraj[((long)acc_index*ob.nmol + m)*3 + k] = vc[k];
+                    }
+                }
+                continue;
+            }
+
             if (o->obs == gcdOBS_RDF)
             {
                 long   sp_n = 1;
@@ -1375,23 +1526,43 @@ int main(int argc, char *argv[])
                         gcd_grid_accum(&o->grid, cell, acc_index, s, val);
                     }
                 }
-                else if (o->obs == gcdOBS_DIPOLE || o->obs == gcdOBS_CURRENT)
+                else if (o->obs == gcdOBS_DIPOLE || o->obs == gcdOBS_CURRENT ||
+                         o->obs == gcdOBS_VELOCITY)
                 {
                     double vec[3] = {0.0, 0.0, 0.0};
+                    double wsum = 0.0;
                     int    aa, kk;
                     for (aa = ob.mol_start[m]; aa < ob.mol_start[m+1]; aa++)
                     {
-                        int g = ob.atom[aa];
+                        int    g = ob.atom[aa];
+                        double w;
+                        if (o->obs == gcdOBS_VELOCITY)
+                        {
+                            w = (com == 1) ? ob.charge[aa]
+                              : (com == 2) ? ob.mass[aa] : 1.0;
+                        }
+                        else
+                        {
+                            w = ob.charge[aa];
+                        }
                         for (kk = 0; kk < 3; kk++)
                         {
                             if (o->obs == gcdOBS_DIPOLE)
                             {
-                                vec[kk] += ob.charge[aa]*(ob.x[aa][kk] - ob.cen[m][kk]);
+                                vec[kk] += w*(ob.x[aa][kk] - ob.cen[m][kk]);
                             }
                             else
                             {
-                                vec[kk] += ob.charge[aa]*fr.v[g][kk];
+                                vec[kk] += w*fr.v[g][kk];
                             }
+                        }
+                        wsum += w;
+                    }
+                    if (o->obs == gcdOBS_VELOCITY && wsum != 0.0)
+                    {
+                        for (kk = 0; kk < 3; kk++)
+                        {
+                            vec[kk] /= wsum;
                         }
                     }
                     for (kk = 0; kk < 3; kk++)
@@ -1496,6 +1667,21 @@ int main(int argc, char *argv[])
             continue;
         }
 
+        if (o->reduce == gcdRED_VACF)
+        {
+            gcd_grid_t dst;
+            double     dt = (acc_index > 1 && ftimes != NULL)
+                            ? ftimes[1] - ftimes[0] : 1.0;
+            gcd_vacf_from_traj(o, &dst, acc_index, ob.nmol, dt);
+            if (gcd_grid_write(&dst, outfn, "VACF (nm^2/ps^2)", NULL, 1.0, note) != 0)
+            {
+                gmx_fatal(FARGS, "cannot write %s", outfn);
+            }
+            fprintf(stderr, "wrote %s\n", outfn);
+            gcd_grid_free(&dst);
+            continue;
+        }
+
         switch (o->obs)
         {
             case gcdOBS_CHARGE:  label = "charge (e)";          break;
@@ -1503,6 +1689,7 @@ int main(int argc, char *argv[])
             case gcdOBS_DENSITY: label = "density (1/nm^3)";    break;
             case gcdOBS_DIPOLE:  label = "dipole (e*nm)";       break;
             case gcdOBS_CURRENT: label = "current (e*nm/ps)";   break;
+            case gcdOBS_VELOCITY:label = "velocity (nm/ps)";    break;
             case gcdOBS_CN:      label = "coordination number"; break;
             case gcdOBS_BOND:    label = "bond fraction";       break;
             default:             label = "count";               break;
@@ -1615,7 +1802,8 @@ int main(int argc, char *argv[])
             scale = 1.0/(dV*(double)o->grid.nsample);
         }
         else if (o->obs == gcdOBS_CHARGE || o->obs == gcdOBS_MASS ||
-                 o->obs == gcdOBS_DIPOLE || o->obs == gcdOBS_CURRENT)
+                 o->obs == gcdOBS_DIPOLE || o->obs == gcdOBS_CURRENT ||
+                 o->obs == gcdOBS_VELOCITY)
         {
             scale = 1.0/(double)(o->grid.nsample > 0 ? o->grid.nsample : 1);
         }

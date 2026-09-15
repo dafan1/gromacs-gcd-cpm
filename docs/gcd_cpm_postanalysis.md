@@ -525,6 +525,8 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
 | reduction `msd`（均方位移 vs lag，逐 cell，观测 `pos`） | ✅ |
 | 观测量 `rdf`（到 `-sel` 的径向分布 g(r)，可叠加空间维） | ✅ |
 | 观测量 `orient`（分子取向角分布 P(angle)，可叠加空间维） | ✅ |
+| 观测量 `velocity`（加权速度中心，三分量） | ✅ |
+| reduction `vacf`（逐分子速度自相关 vs lag，逐 cell） | ✅ |
 | `cn`/`bond` 物种截断矩阵（配置 `cutoff <spA> <spB> <r>`） | ✅ |
 
 验证（MXENE 10V_350K_7，前 3 帧）：
@@ -542,6 +544,8 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
   1 ps 内基本不解离），输出为 (lag × z × 壳) 多维；无 CIP 对时 S≡0。
 - `pos` 的 `reduce=msd`（400 帧）：逐 z-bin 的 MSD 从 0 增长到 ~0.01 nm²（1 ps），
   符合受限离子液体的量级。
+- `velocity` 的 `reduce=vacf`（200 帧，CAT）：C(0)≈0.069 (nm/ps)²，量级符合 350 K 热速度
+  `3kT/m`，随 lag 衰减；`vacfz` 输出 (lag × z) 二维。
 - `rdf`（CAT 周围 ANI）：r<0.37 nm 为 0（排除体积），r≈0.46 nm 处第一配位峰 g≈4.0，
   之后振荡趋近 1；`rdfz` 输出 (r × z) 二维。
 - `orient`（CAT，`-pA1 0 -pA2 1 -pA3 2 -orient 1`）：P(angle) 对 36 个角度 bin
@@ -622,7 +626,8 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 
 ### 待办（后续阶段）
 - P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
-- P2 续：`efield` 观测量；团簇（连通分量）；survival 的连续（非间歇）口径。
+- P2 续：`energy`/`force`/`efield` 观测量；团簇（连通分量）；结构因子；氢键角；
+  非高斯/van Hove；自由体积；拓扑键长；非周期轴 / 跟随中心。
 - 偶极参考点选项 `-dipole-ref origin|com|interface`；current 的分子总电荷/原子两种口径。
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。
 - 局部分子参考系、跟随中心（`-cyl-center-group`）。

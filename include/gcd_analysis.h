@@ -72,7 +72,8 @@ typedef enum {
     gcdOBS_BOND,         /* association fraction to -sel, scalar */
     gcdOBS_POS,          /* molecule position (used by reduce=msd) */
     gcdOBS_RDF,          /* radial distribution to -sel */
-    gcdOBS_ORIENT        /* molecular orientation angle distribution */
+    gcdOBS_ORIENT,       /* molecular orientation angle distribution */
+    gcdOBS_VELOCITY      /* weighted velocity centre (VACF with acf) */
 } gcd_obs_t;
 
 typedef enum {
@@ -80,7 +81,8 @@ typedef enum {
     gcdRED_NONE,         /* keep the frame (time) axis     */
     gcdRED_ACF,          /* autocorrelation vs lag         */
     gcdRED_SURVIVAL,     /* pair survival probability vs lag */
-    gcdRED_MSD           /* mean square displacement vs lag */
+    gcdRED_MSD,          /* mean square displacement vs lag */
+    gcdRED_VACF          /* per-molecule velocity autocorrelation vs lag */
 } gcd_reduce_t;
 
 /* ------------------------------------------------------------------ */
