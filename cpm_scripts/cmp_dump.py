@@ -9,12 +9,14 @@ def read_all(fn):
     assert magic == b"GCDDUMP1", magic
     nrec, ncol = struct.unpack("<ii", f.read(8))
     recid = struct.unpack("<%di" % nrec, f.read(4 * nrec))
+    grp = struct.unpack("<%di" % nrec, f.read(4 * nrec))
+    hdr = 16 + 8 * nrec
     recsize = 16 + 4 * nrec * ncol
-    nbody = os.path.getsize(fn) - (16 + 4 * nrec)
+    nbody = os.path.getsize(fn) - hdr
     nrecs = nbody // recsize
     recs = []
     for i in range(nrecs):
-        f.seek(16 + 4 * nrec + i * recsize)
+        f.seek(hdr + i * recsize)
         step, time = struct.unpack("<qd", f.read(16))
         q = struct.unpack("<%df" % nrec, f.read(4 * nrec))
         phi = struct.unpack("<%df" % nrec, f.read(4 * nrec))

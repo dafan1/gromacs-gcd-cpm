@@ -7,18 +7,21 @@ magic = f.read(8)
 assert magic == b"GCDDUMP1", magic
 nrec, ncol = struct.unpack("<ii", f.read(8))
 recid = struct.unpack("<%di" % nrec, f.read(4 * nrec))
+grp = struct.unpack("<%di" % nrec, f.read(4 * nrec))
+hdr = 16 + 8 * nrec
 recsize = 8 + 8 + 4 * nrec * ncol
 
 # count records
 import os
 size = os.path.getsize(fn)
-nbody = size - (16 + 4 * nrec)
+nbody = size - hdr
 nrecs = nbody // recsize
 print("magic", magic, "nrec", nrec, "ncol", ncol, "records", nrecs)
-print("recid[0..4]", recid[:5])
+print("recid[0..4]", recid[:5], "grp[0..4]", grp[:5])
+print("grp counts: pos", grp.count(1), "neg", grp.count(-1), "other", grp.count(0))
 
 # read last record
-f.seek(16 + 4 * nrec + (nrecs - 1) * recsize)
+f.seek(hdr + (nrecs - 1) * recsize)
 step, time = struct.unpack("<qd", f.read(16))
 q = struct.unpack("<%df" % nrec, f.read(4 * nrec))
 phi = struct.unpack("<%df" % nrec, f.read(4 * nrec))

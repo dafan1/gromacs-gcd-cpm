@@ -349,12 +349,22 @@ record:  int64 step; double time(ps); float q[nrec](e); float phi[nrec](V)
 | 体相**电势网格** | `pme.c` 的 bulk 电势 | 体积大，需独立开关 + 可选降采样 |
 | 逐原子电荷 | `md->chargeA`（`force.c`） | 可选，用于局域电场 |
 
-### 6.5 分析端 `g_gcd_electrode`
+### 6.5 分析端 `g_gcd_electrode`（已实现）
 
-- 读原始文件（记录序 → 原子序用 `itpgcd.bin` 的 `UserElectrodeID` 映射）。
-- 复用 `gcd_analysis`：按电极分组/区域做 `avg`、`acf`（电流自相关 → 电导）、
-  与轨迹里的离子量联合分箱。
-- 多 rank 一致性：只分析 master 写的文件，天然与并行无关。
+纯 C 读取器，不依赖 GROMACS 分析库：
+
+```
+g_gcd_electrode -dump <prefix> [-o <outprefix>] [-reduce none|acf] [-maxlag N]
+```
+
+- 读 `<prefix>.dump`，按 header 里的 `grp`（±1）分成正/负电极。
+- 逐记录汇总：总电荷 `Q±(t)`、平均电位 `phi±(t)`；电流 `I± = dQ±/dt`。
+- `reduce=none`：输出 `step time Q_pos Q_neg I_pos I_neg phi_pos phi_neg`。
+- `reduce=acf`：输出电流自相关 `lag C_pos C_neg C_tot`（`C(lag)=<I(t)I(t+lag)>`）。
+- 附带 `<outprefix>.dat.meta`。
+
+验证（`build/cpm_smoke`，100 步）：`Q_pos≈−Q_neg≈1.4 e`，`I_pos≈−I_neg`，
+故 `C_tot≈0`、`C_pos≈C_neg≈8`，物理自洽。
 
 ### 6.6 待确认
 
@@ -525,12 +535,16 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
   （其余为对尖峰做线性插值的误差）。
 - 命令与产物见 `build/post_test/p0_work/`（build 不进仓库）。
 
-### GCD/CPM 运行时落盘（2026-09-15）
+### GCD/CPM 运行时落盘 + 分析器（2026-09-15）
 
 - 新增 `-cpmdump <prefix>`：`include/gcd_cpm_dump.h` + `src/mdlib/gcd_cpm_dump.c`，
-  在 `pme.c` 的 `bCalcQ` 电荷求解后由 master 写 `<prefix>.dump`（逐点电荷+电位）。
-- 读取器：`cpm_scripts/read_dump.py`（查看）、`cpm_scripts/cmp_dump.py`（比对）。
-- 验证：与 `out_charge.txt` 逐位一致；单/多 rank step-0 一致；续跑追加正常。
+  在 `pme.c` 的 `bCalcQ` 电荷求解后由 master 写 `<prefix>.dump`
+  （header: magic/nrec/ncol/recid/grp；record: step/time/q/phi）。
+- 分析器 `g_gcd_electrode`（`src/tools/g_gcd_electrode.c`）：读 dump，按正/负电极分组，
+  输出电荷/电流/电位时间序列（`none`）或电流自相关（`acf`）。
+- 读取/比对脚本：`cpm_scripts/read_dump.py`、`cpm_scripts/cmp_dump.py`。
+- 验证：dump 电荷与 `out_charge.txt` 逐位一致；单/多 rank step-0 一致；续跑追加正常；
+  分析器在 100 步 smoke 上给出自洽的 `Q_pos≈−Q_neg`、`C_tot≈0`。
 
 ### 待办（后续阶段）
 - P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
@@ -539,5 +553,5 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。
 - 局部分子参考系、跟随中心（`-cyl-center-group`）。
 - 拓扑键（`F_BONDS`）/ 几何缔合判据（§3.6）。
-- 分析器 `g_gcd_electrode`：读 `<prefix>.dump`，复用 `gcd_analysis` 做 `avg`/`acf`（§6.5）。
+- 运行时逐原子电荷/体相电势网格落盘（§6.4）；电极量与轨迹里离子量的联合分析。
 

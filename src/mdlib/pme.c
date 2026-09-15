@@ -5422,10 +5422,28 @@ int gmx_pme_do(gmx_pme_t pme,
 		 * g_gcd_electrode.  Enabled with the mdrun option -cpmdump. */
 		if (gcd_dump_file != NULL && gcd_dump_file[0] != '\0' && MASTER(cr))
 		{
+			static GMX_GCD_THREAD_LOCAL int *dumpgrp = NULL;
+			int di;
+			if (dumpgrp == NULL)
+			{
+				snew(dumpgrp, NUserSelectGrid);
+			}
+			for (di = 0; di < NUserSelectGrid; di++)
+			{
+				dumpgrp[di] = 0;
+			}
+			for (di = 0; di < idxPos; di++)
+			{
+				dumpgrp[indexPos[di]] = 1;
+			}
+			for (di = 0; di < idxNeg; di++)
+			{
+				dumpgrp[indexNeg[di]] = -1;
+			}
 			gcd_dump_write(gcd_dump_file,
 			               (long long)gcd_current_step,
 			               (double)gcd_current_step*gcd_dt,
-			               NUserSelectGrid, UserElectrodeID,
+			               NUserSelectGrid, UserElectrodeID, dumpgrp,
 			               Qglob, potElectrodeOut);
 		}
 

@@ -12,6 +12,7 @@
  *            int32   nrec            number of electrode records
  *            int32   ncol            columns per record (2: charge, potential)
  *            int32   recid[nrec]     atom id of each record (UserElectrodeID)
+ *            int32   grp[nrec]       polarity: +1 positive, -1 negative, 0 other
  *   records: int64   step
  *            double  time (ps)
  *            float   q[nrec]         induced charge (e), record order
@@ -35,9 +36,9 @@ extern char *gcd_dump_file;
 
 /* Append one record.  Opens/creates the file, writes the header when needed,
  * appends the record and closes the file.  Only the master rank should call
- * this.  nrec/recid are used for the header only. */
+ * this.  nrec/recid/grp are used for the header only. */
 void gcd_dump_write(const char *prefix, long long step, double time,
-                    int nrec, const int *recid,
+                    int nrec, const int *recid, const int *grp,
                     const real *q, const real *phi);
 
 #ifdef __cplusplus
