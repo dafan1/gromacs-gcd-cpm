@@ -92,7 +92,7 @@ set(GMX_TOOLS_PROGRAMS
     g_velacc g_clustsize g_mdmat g_wham g_sigeps g_bar
     g_membed g_pme_error g_rmsdist g_rotmat g_options
     g_dos    g_hydorder  g_densorder g_dyecoupl g_sans
-    g_gcd_matrix g_gcd_convert g_gcd_rawmatrix
+    g_gcd_matrix g_gcd_convert g_gcd_rawmatrix g_gcd_analysis
     )
 
 set(GMX_TOOLS_PROGRAMS_NOT_FOR_INSTALLATION
@@ -123,7 +123,10 @@ if(OpenMP_C_FLAGS)
 endif()
 
 foreach(TOOL ${GMX_TOOLS_PROGRAMS})
-    if (NOT ${TOOL} STREQUAL "g_options")
+    # [install] The custom g_gcd_* helper tools ship without man pages in
+    # man/man1, so skip them (like g_options) to keep 'make install' working.
+    #if (NOT ${TOOL} STREQUAL "g_options")
+    if (NOT ${TOOL} STREQUAL "g_options" AND NOT ${TOOL} MATCHES "^g_gcd_")
         gmx_add_man_page(${TOOL})
     endif()
 

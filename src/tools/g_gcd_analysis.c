@@ -1,0 +1,582 @@
+/*
+ * g_gcd_analysis - general GCD/CPM post-analysis driver.
+ *
+ * This is the "universal" driver described in docs/gcd_cpm_postanalysis.md:
+ * it selects whole molecules from an index group (topology driven, order
+ * independent), restricts them to a boolean combination of geometric regions
+ * and accumulates one or more observables onto user-declared N-dimensional
+ * grids.
+ *
+ * First cut (P1/P2): observables density/charge/mass/count, Cartesian and
+ * cylindrical/spherical coordinate transforms, region expressions, and
+ * time-averaged or time-resolved output.
+ *
+ * Usage:
+ *   g_gcd_analysis -f traj.trr -s topol.tpr -n index.ndx \
+ *                  -ref Li -com mass -config analysis.cfg -o profile
+ *
+ * The config file (default gcd_analysis.cfg) declares regions and outputs:
+ *
+ *   region up   = slab(z, 3, 5)
+ *   region down = slab(z, -5, -3)
+ *   region both = up + down
+ *
+ *   out dens density both avg  z:200:0:8
+ *   out totq charge  both avg
+ *   out prof charge  both none z:200:0:8
+ *
+ * An "out" line is:  out <name> <observable> <region> <avg|none> [dim:nbin:low:up ...]
+ */
+
+#ifdef HAVE_CONFIG_H
+#include <config.h>
+#endif
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <ctype.h>
+
+#include "typedefs.h"
+#include "vec.h"
+#include "smalloc.h"
+#include "macros.h"
+#include "statutil.h"
+#include "tpxio.h"
+#include "index.h"
+#include "filenm.h"
+#include "copyrite.h"
+#include "gcd_analysis.h"
+
+#define GCD_MAXREGION 32
+
+typedef struct {
+    char           name[GCD_NAMELEN];
+    gcd_regnode_t *reg;
+} gcd_regdef_t;
+
+typedef struct {
+    char          name[GCD_NAMELEN];
+    gcd_obs_t     obs;
+    char          region[GCD_NAMELEN];
+    gcd_reduce_t  reduce;
+    int           ndim;
+    gcd_axis_t    axis[GCD_MAXDIM];
+    gcd_grid_t    grid;
+} gcd_outdef_t;
+
+static int parse_obs(const char *s, gcd_obs_t *o)
+{
+    if (strcmp(s, "density") == 0) { *o = gcdOBS_DENSITY; return 0; }
+    if (strcmp(s, "charge")  == 0) { *o = gcdOBS_CHARGE;  return 0; }
+    if (strcmp(s, "mass")    == 0) { *o = gcdOBS_MASS;    return 0; }
+    if (strcmp(s, "count")   == 0) { *o = gcdOBS_COUNT;   return 0; }
+    return 1;
+}
+
+static int parse_reduce(const char *s, gcd_reduce_t *r)
+{
+    if (strcmp(s, "avg")  == 0) { *r = gcdRED_AVG;  return 0; }
+    if (strcmp(s, "none") == 0) { *r = gcdRED_NONE; return 0; }
+    return 1;
+}
+
+/* parse "name:nbin:low:up" */
+static int parse_dimspec(const char *s, gcd_axis_t *ax)
+{
+    char buf[256];
+    char *tok;
+    int   k = 0;
+    strncpy(buf, s, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    tok = strtok(buf, ":");
+    while (tok != NULL && k < 4)
+    {
+        switch (k)
+        {
+            case 0:
+                strncpy(ax->name, tok, GCD_NAMELEN - 1);
+                ax->name[GCD_NAMELEN - 1] = '\0';
+                break;
+            case 1: ax->nbin = atoi(tok); break;
+            case 2: ax->low  = atof(tok); break;
+            case 3: ax->up   = atof(tok); break;
+        }
+        tok = strtok(NULL, ":");
+        k++;
+    }
+    return (k == 4) ? 0 : 1;
+}
+
+static void wrap_into_box(rvec x, const matrix box)
+{
+    int k;
+    for (k = 0; k < 3; k++)
+    {
+        double L = box[k][k];
+        if (L <= 0.0)
+        {
+            continue;
+        }
+        while (x[k] < 0.0)  x[k] += L;
+        while (x[k] >= L)   x[k] -= L;
+    }
+}
+
+int main(int argc, char *argv[])
+{
+    const char *desc[] = {
+        "General GCD/CPM post-analysis: topology-driven molecule selection,",
+        "boolean region expressions and N-dimensional observable binning.",
+        "See docs/gcd_cpm_postanalysis.md for the design."
+    };
+
+    static char  *ref      = NULL;
+    static char  *config   = NULL;
+    static char  *oprefix  = NULL;
+    static int    com      = 2;
+    static int    coords   = 0;
+    static int    molmode  = 0;
+    static int    atoms    = 0;
+    static int    partial  = 0;
+    static int    wrap     = 1;
+    static int    b        = 0;
+    static int    e        = -1;
+    static rvec   center   = {0.0, 0.0, 0.0};
+    static rvec   axis     = {0.0, 0.0, 1.0};
+
+    t_pargs pa[] = {
+        { "-ref",     FALSE, etSTR,  {&ref},
+          "Reference index group name (whole molecules are selected)" },
+        { "-config",  FALSE, etSTR,  {&config},
+          "Config file with region/out declarations [gcd_analysis.cfg]" },
+        { "-cen",     FALSE, etINT,  {&com},
+          "Molecule center: 0 number, 1 charge, 2 mass, 3 geometry" },
+        { "-coords",  FALSE, etINT,  {&coords},
+          "Coordinate system: 0 cart, 1 cylindrical, 2 spherical" },
+        { "-molmode", FALSE, etINT,  {&molmode},
+          "Molecule granularity: 0 topology, 1 residue, 2 atoms, 3 atom" },
+        { "-atoms",   FALSE, etINT,  {&atoms},
+          "Atoms per molecule for -molmode 2" },
+        { "-partial", FALSE, etINT,  {&partial},
+          "Partial molecule policy: 0 error, 1 ignore, 2 fragment" },
+        { "-center",  FALSE, etRVEC, {center},
+          "Center for cylindrical/spherical coordinates" },
+        { "-axis",    FALSE, etRVEC, {axis},
+          "Axis for cylindrical coordinates / polar direction" },
+        { "-wrap",    FALSE, etINT,  {&wrap},
+          "Wrap centers into the box before region/binning (1/0)" },
+        { "-b",       FALSE, etINT,  {&b},
+          "First frame index to accumulate [0]" },
+        { "-e",       FALSE, etINT,  {&e},
+          "Last frame index (exclusive, -1 = all) [-1]" },
+        { "-o",       FALSE, etSTR,  {&oprefix},
+          "Output prefix [analysis]" }
+    };
+
+    t_filenm fnm[] = {
+        { efTRX, NULL, NULL, ffREAD },
+        { efTPS, NULL, NULL, ffREAD },
+        { efNDX, NULL, NULL, ffOPTRD }
+    };
+#define NFILE asize(fnm)
+
+    t_topology   top;
+    int          ePBC;
+    matrix       box;
+    char         title[256];
+    rvec        *xdum;
+    output_env_t oenv;
+    const char  *trx_file, *tps_file, *ndx_file;
+    t_trxframe   fr;
+    t_trxstatus *status;
+    int          flags = TRX_READ_X;
+
+    t_blocka    *grps = NULL;
+    char       **gnames = NULL;
+    int          refgrp = -1;
+    int          i, g;
+
+    gcd_objects_t ob;
+    double       *mol_charge = NULL;
+    double       *mol_mass = NULL;
+
+    gcd_regdef_t regions[GCD_MAXREGION];
+    int          nregion = 0;
+    const char  *rnames[GCD_MAXREGION];
+    gcd_regnode_t *rregs[GCD_MAXREGION];
+    gcd_outdef_t outs[GCD_MAXOUT];
+    int          nout = 0;
+    FILE        *fcfg;
+    char         line[1024];
+
+    int          iframe = 0, acc_index = 0;
+    char         outfn[1024];
+
+    if (ref == NULL)    ref = strdup("System");
+    if (config == NULL) config = strdup("gcd_analysis.cfg");
+    if (oprefix == NULL) oprefix = strdup("analysis");
+
+    parse_common_args(&argc, argv, PCA_CAN_VIEW | PCA_BE_NICE,
+                      NFILE, fnm, asize(pa), pa, asize(desc), desc,
+                      0, NULL, &oenv);
+
+    trx_file = ftp2fn(efTRX, NFILE, fnm);
+    tps_file = ftp2fn(efTPS, NFILE, fnm);
+    ndx_file = ftp2fn_null(efNDX, NFILE, fnm);
+
+    read_tps_conf(tps_file, title, &top, &ePBC, &xdum, NULL, box, TRUE);
+
+    if (ndx_file == NULL)
+    {
+        gmx_fatal(FARGS, "an index file (-n) is required");
+    }
+    grps = init_index(ndx_file, &gnames);
+    for (g = 0; g < grps->nr; g++)
+    {
+        if (strcmp(gnames[g], ref) == 0)
+        {
+            refgrp = g;
+            break;
+        }
+    }
+    if (refgrp < 0)
+    {
+        gmx_fatal(FARGS, "reference group '%s' not found in %s", ref, ndx_file);
+    }
+
+    {
+        int nsel = grps->index[refgrp + 1] - grps->index[refgrp];
+        atom_id *sel = &grps->a[grps->index[refgrp]];
+        char errbuf[256];
+        if (gcd_objects_build(&ob, &top, nsel, sel,
+                              (gcd_molmode_t)molmode, atoms,
+                              (gcd_partial_t)partial,
+                              errbuf, sizeof(errbuf)) != 0)
+        {
+            gmx_fatal(FARGS, "object selection failed: %s", errbuf);
+        }
+        fprintf(stderr, "Selected %d molecules (%d atoms, %d species)\n",
+                ob.nmol, ob.natoms, ob.nspecies);
+    }
+
+    snew(mol_charge, ob.nmol);
+    snew(mol_mass, ob.nmol);
+    for (i = 0; i < ob.nmol; i++)
+    {
+        int a;
+        mol_charge[i] = 0.0;
+        mol_mass[i]   = 0.0;
+        for (a = ob.mol_start[i]; a < ob.mol_start[i + 1]; a++)
+        {
+            mol_charge[i] += ob.charge[a];
+            mol_mass[i]   += ob.mass[a];
+        }
+    }
+
+    /* ---------------- read config: regions and outputs ---------------- */
+    fcfg = fopen(config, "r");
+    if (fcfg == NULL)
+    {
+        gmx_fatal(FARGS, "cannot open config file '%s'", config);
+    }
+    while (fgets(line, sizeof(line), fcfg) != NULL)
+    {
+        char *p = line;
+        while (*p != '\0' && isspace((unsigned char)*p)) p++;
+        if (*p == '#' || *p == '\0' || *p == '\n')
+        {
+            continue;
+        }
+        if (strncmp(p, "region", 6) == 0 && isspace((unsigned char)p[6]))
+        {
+            char name[GCD_NAMELEN];
+            char *eq, *expr;
+            int   n;
+            if (sscanf(p, "region %31s", name) != 1)
+            {
+                gmx_fatal(FARGS, "bad region line: %s", line);
+            }
+            eq = strchr(p, '=');
+            if (eq == NULL)
+            {
+                gmx_fatal(FARGS, "region line without '=': %s", line);
+            }
+            expr = eq + 1;
+            while (*expr != '\0' && isspace((unsigned char)*expr)) expr++;
+            /* strip trailing whitespace/newline */
+            n = strlen(expr);
+            while (n > 0 && isspace((unsigned char)expr[n - 1])) expr[--n] = '\0';
+            if (nregion >= GCD_MAXREGION)
+            {
+                gmx_fatal(FARGS, "too many regions (max %d)", GCD_MAXREGION);
+            }
+            strncpy(regions[nregion].name, name, GCD_NAMELEN - 1);
+            regions[nregion].name[GCD_NAMELEN - 1] = '\0';
+            {
+                char errbuf[256];
+                int  r;
+                for (r = 0; r < nregion; r++)
+                {
+                    rnames[r] = regions[r].name;
+                    rregs[r]  = regions[r].reg;
+                }
+                regions[nregion].reg = gcd_region_parse_ex(expr, rnames, rregs,
+                                                           nregion,
+                                                           errbuf, sizeof(errbuf));
+                if (regions[nregion].reg == NULL)
+                {
+                    gmx_fatal(FARGS, "region '%s': %s", name, errbuf);
+                }
+            }
+            nregion++;
+        }
+        else if (strncmp(p, "out", 3) == 0 && isspace((unsigned char)p[3]))
+        {
+            char name[GCD_NAMELEN], obs[GCD_NAMELEN];
+            char reg[GCD_NAMELEN], red[GCD_NAMELEN];
+            char *tok, *save = NULL;
+            int   nd = 0;
+            if (nout >= GCD_MAXOUT)
+            {
+                gmx_fatal(FARGS, "too many outputs (max %d)", GCD_MAXOUT);
+            }
+            tok = strtok_r(p, " \t\r\n", &save);   /* "out" */
+            tok = strtok_r(NULL, " \t\r\n", &save);
+            if (tok == NULL) gmx_fatal(FARGS, "bad out line: %s", line);
+            strncpy(name, tok, GCD_NAMELEN - 1); name[GCD_NAMELEN - 1] = '\0';
+            tok = strtok_r(NULL, " \t\r\n", &save);
+            if (tok == NULL) gmx_fatal(FARGS, "out '%s' missing observable", name);
+            strncpy(obs, tok, GCD_NAMELEN - 1); obs[GCD_NAMELEN - 1] = '\0';
+            tok = strtok_r(NULL, " \t\r\n", &save);
+            if (tok == NULL) gmx_fatal(FARGS, "out '%s' missing region", name);
+            strncpy(reg, tok, GCD_NAMELEN - 1); reg[GCD_NAMELEN - 1] = '\0';
+            tok = strtok_r(NULL, " \t\r\n", &save);
+            if (tok == NULL) gmx_fatal(FARGS, "out '%s' missing reduce", name);
+            strncpy(red, tok, GCD_NAMELEN - 1); red[GCD_NAMELEN - 1] = '\0';
+
+            strncpy(outs[nout].name, name, GCD_NAMELEN - 1);
+            outs[nout].name[GCD_NAMELEN - 1] = '\0';
+            if (parse_obs(obs, &outs[nout].obs) != 0)
+            {
+                gmx_fatal(FARGS, "unknown observable '%s'", obs);
+            }
+            strncpy(outs[nout].region, reg, GCD_NAMELEN - 1);
+            outs[nout].region[GCD_NAMELEN - 1] = '\0';
+            if (parse_reduce(red, &outs[nout].reduce) != 0)
+            {
+                gmx_fatal(FARGS, "unknown reduce '%s'", red);
+            }
+            while ((tok = strtok_r(NULL, " \t\r\n", &save)) != NULL && nd < GCD_MAXDIM)
+            {
+                if (parse_dimspec(tok, &outs[nout].axis[nd]) != 0)
+                {
+                    gmx_fatal(FARGS, "bad dim spec '%s' in out '%s'", tok, name);
+                }
+                nd++;
+            }
+            outs[nout].ndim = nd;
+            nout++;
+        }
+        /* unknown lines are ignored */
+    }
+    fclose(fcfg);
+
+    if (nout == 0)
+    {
+        gmx_fatal(FARGS, "no 'out' declarations in %s", config);
+    }
+
+    /* ---------------- init grids (time axis grows dynamically) -------- */
+    for (i = 0; i < nout; i++)
+    {
+        int keep_time = (outs[i].reduce == gcdRED_NONE);
+        if (gcd_grid_init(&outs[i].grid, outs[i].ndim, outs[i].axis,
+                          keep_time, 1) != 0)
+        {
+            gmx_fatal(FARGS, "grid init failed for out '%s'", outs[i].name);
+        }
+    }
+
+    /* ---------------- main loop ---------------- */
+    if (!read_first_frame(oenv, &status, trx_file, &fr, flags))
+    {
+        gmx_fatal(FARGS, "cannot read first frame of %s", trx_file);
+    }
+    do
+    {
+        int m;
+
+        if (iframe < b)
+        {
+            iframe++;
+            continue;
+        }
+        if (e >= 0 && iframe >= e)
+        {
+            break;
+        }
+
+        gcd_objects_frame(&ob, &fr, fr.box, (gcd_center_t)com);
+
+        for (i = 0; i < nout; i++)
+        {
+            gcd_outdef_t *o = &outs[i];
+            gcd_regnode_t *reg = NULL;
+            int            r;
+            for (r = 0; r < nregion; r++)
+            {
+                if (strcmp(regions[r].name, o->region) == 0)
+                {
+                    reg = regions[r].reg;
+                    break;
+                }
+            }
+            if (reg == NULL)
+            {
+                gmx_fatal(FARGS, "out '%s' refers to unknown region '%s'",
+                          o->name, o->region);
+            }
+
+            for (m = 0; m < ob.nmol; m++)
+            {
+                rvec   xc;
+                double coord[GCD_MAXDIM];
+                double val;
+                long   cell;
+                int    d, k;
+
+                for (k = 0; k < 3; k++)
+                {
+                    xc[k] = ob.cen[m][k];
+                }
+                if (wrap)
+                {
+                    wrap_into_box(xc, fr.box);
+                }
+                if (!gcd_region_inside(reg, xc))
+                {
+                    continue;
+                }
+
+                if (o->ndim > 0)
+                {
+                    double c3[3];
+                    gcd_coord_transform((gcd_coord_t)coords, xc, center, axis, c3);
+                    for (d = 0; d < o->ndim; d++)
+                    {
+                        int comp = gcd_axis_component((gcd_coord_t)coords,
+                                                      o->axis[d].name);
+                        if (comp < 0)
+                        {
+                            gmx_fatal(FARGS, "axis '%s' not valid for coords %d",
+                                      o->axis[d].name, coords);
+                        }
+                        coord[d] = c3[comp];
+                    }
+                    cell = gcd_grid_cell(&o->grid, coord);
+                    if (cell < 0)
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    cell = 0;
+                }
+
+                switch (o->obs)
+                {
+                    case gcdOBS_CHARGE: val = mol_charge[m]; break;
+                    case gcdOBS_MASS:   val = mol_mass[m];   break;
+                    default:            val = 1.0;           break;
+                }
+                gcd_grid_accum(&o->grid, cell, acc_index, val);
+            }
+        }
+
+        acc_index++;
+        iframe++;
+        for (i = 0; i < nout; i++)
+        {
+            gcd_grid_nextframe(&outs[i].grid);
+        }
+    } while (read_next_frame(oenv, status, &fr));
+    close_trj(status);
+
+    /* ---------------- write outputs ---------------- */
+    for (i = 0; i < nout; i++)
+    {
+        gcd_outdef_t *o = &outs[i];
+        double        scale = 1.0;
+        const char   *label = "count";
+        char          note[128];
+
+        switch (o->obs)
+        {
+            case gcdOBS_CHARGE: label = "charge (e)";      break;
+            case gcdOBS_MASS:   label = "mass (amu)";      break;
+            case gcdOBS_DENSITY:label = "density (1/nm^3)";break;
+            default:            label = "count";           break;
+        }
+
+        if (o->obs == gcdOBS_DENSITY && coords == gcdCOORD_CART)
+        {
+            double dV = 1.0;
+            int    d, k;
+            for (d = 0; d < o->ndim; d++)
+            {
+                dV *= (o->axis[d].up - o->axis[d].low)/o->axis[d].nbin;
+            }
+            for (k = 0; k < 3; k++)
+            {
+                int used = 0;
+                for (d = 0; d < o->ndim; d++)
+                {
+                    int comp = gcd_axis_component(gcdCOORD_CART, o->axis[d].name);
+                    if (comp == k) used = 1;
+                }
+                if (!used)
+                {
+                    dV *= box[k][k];
+                }
+            }
+            scale = 1.0/(dV*(double)o->grid.nsample);
+        }
+        else if (o->obs == gcdOBS_CHARGE || o->obs == gcdOBS_MASS)
+        {
+            scale = 1.0/(double)(o->grid.nsample > 0 ? o->grid.nsample : 1);
+        }
+        else if (o->obs == gcdOBS_DENSITY)
+        {
+            /* non-Cartesian normalization is not implemented yet */
+            scale = 1.0;
+            label = "count (unnormalized)";
+        }
+
+        sprintf(note, "coords=%d com=%d ref=%s", coords, com, ref);
+        snprintf(outfn, sizeof(outfn), "%s.%s.dat", oprefix, o->name);
+        if (gcd_grid_write(&o->grid, outfn, label, scale, note) != 0)
+        {
+            gmx_fatal(FARGS, "cannot write %s", outfn);
+        }
+        fprintf(stderr, "wrote %s\n", outfn);
+    }
+
+    /* cleanup */
+    for (i = 0; i < nout; i++)
+    {
+        gcd_grid_free(&outs[i].grid);
+    }
+    for (i = 0; i < nregion; i++)
+    {
+        gcd_region_free(regions[i].reg);
+    }
+    gcd_objects_free(&ob);
+    sfree(mol_charge);
+    sfree(mol_mass);
+
+    thanx(stderr);
+    return 0;
+}

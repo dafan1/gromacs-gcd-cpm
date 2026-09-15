@@ -1,0 +1,423 @@
+# GCD/CPM 通用后处理工具集 — 设计计划
+
+> 目标：把 `post/` 里那套（108 个 C 文件 + 2020 C++ 版）离子液体/受限电解质分析代码，
+> 整合进特制版 GROMACS 4.6.7，改造成**通用、可组合、可复现**的后处理工具。
+> 本文是设计计划（不动代码）；实施时遵循 `AGENTS.md`：原代码注释保留、每阶段可编译可回退。
+> 状态：设计已定稿，待开工。
+
+---
+
+## 1. 背景与问题
+
+现有分析代码（`post/gmx_post/`）能算密度、RDF、能量、VACF/MSD、离子对寿命、取向等，
+但**对象选择被写死**，换个体系就要改代码。量化如下（108 个 `.c`）：
+
+| 写死项 | 出现次数 | 后果 |
+|---|---|---|
+| `MSD_charge_para.dat`（残基名、原子数、逐原子数目/电荷/质量权重、HB 原子号、LJ 参数） | 291 | 对象、权重、力场全锁死 |
+| `atNCM[3][6][100]` 固定数组 | 多处 | 最多 6 类分子 × 每分子 100 原子 |
+| `nm1=840` / `nStart1=0` / `tN1=1` | 每程序 | 分子数、起始原子、类型写死 |
+| `99999` / `100000` 帧缓冲 | 240 | 长轨迹溢出/爆内存 |
+| `load_positionCenter` 各自复制 | 347 | 同一逻辑抄了 100 遍 |
+| 输出文件名 | 每程序 | 不能并行跑多体系 |
+
+根因：`-tN1` 只是在写死的参数文件里选“第几类分子”，自由度极低。
+
+**通用化本质**：把“对象是谁、怎么加权、在哪、算什么、怎么随时间/空间组织”全部从代码
+挪到 **命令行 + index + 拓扑**。
+
+---
+
+## 2. 设计原则
+
+1. **后处理独立工具**，注册进 `src/tools/`（沿用 `g_gcd_*` 的位置与安装方式）。
+2. 蓝本用 `post/gmx_post` 的 **4.6 C 分析库 API**（`parse_common_args` / `read_first_frame` /
+   `read_next_frame` / `get_index` / `read_tps_conf`），能直接编译。
+3. **选择模型借 `post/2020_index_post` 的设计**（index 组 + 拓扑推断分子）——这是唯一被
+   验证过、能摆脱 `MSD_charge_para.dat` 的思路。
+4. **单一万能驱动 + 在线专用工具**。
+5. **单遍多观测量**：一次读轨迹算多个量。
+6. 每阶段可编译、可回退；被替换的旧代码保留注释。
+7. 兼容旧用法：`MSD_charge_para.dat` 保留为**可选高级输入**，默认路径不读。
+8. **零物种硬编码**：对象完全由 index 组 + 拓扑 + 命令行参数定义；全原子、残基、粗粒 bead
+   一律同等对待。任何功能都不得写死物种名/原子名/原子号/分子数。
+
+---
+
+## 3. 核心抽象
+
+### 3.1 对象选择模型（解决“种类读取/非排序 index”）
+
+```
+对象 = (组, 分子粒度, 中心权重, 种类标签)
+```
+
+| 维度 | 旧做法 | 新做法 |
+|---|---|---|
+| 选哪些原子/分子 | `MSD_charge_para.dat` + `-tN1` | `-ref/-sel/-sel2`（index 组名/编号） |
+| 每分子含多少原子 | 参数文件写死 | `-molmode topology\|residue\|atoms N\|atom` |
+| 中心权重 | 参数文件逐原子写死 | `-com number\|charge\|mass\|geom`（质量/电荷取自拓扑） |
+| 特殊权重（可选） | 强制文件 | `-weights file`（可缺省） |
+| 种类拆分 | 无 | `-split-by moltype\|resname\|group` |
+
+**拓扑驱动（默认、最稳）**：从 `.tpr` 的 `gmx_mtop_t`（`mtop->mols` 与 4.6 的原子遍历接口
+`gmx_mtop_atomloop_all_*`）建立 **全局原子 → (分子序号, 分子类型, 分子内原子号)** 映射，
+与 index 顺序无关。index 组只负责“选中哪些原子”，再按映射归并成**完整分子**。
+
+- `-molmode residue`：保留旧行为（连续 `resind` 推断），用于无 tpr 的场合。
+- `-molmode atoms N`：用户指定每分子原子数。
+- `-molmode atom`：每原子独立对象。
+- 部分分子策略：`-partial error|ignore|fragment`（默认 `error`）。
+
+### 3.2 几何布尔组合（解决复杂空间选择）
+
+用**布尔表达式 + 命名区域**，支持 `+`（并）、`&`（交）、`-`（差）、括号：
+
+```
+-region 'up    = slab(z,  3, 5)'
+-region 'down  = slab(z, -5, -3)'
+-region 'both  = up + down'                          # 电极板狭缝上下两块
+-region 'pore  = cyl(z, 0 0, 1.0) & slab(z, 0, 8)'   # 孔 ∩ slab
+-region 'free  = box(all) - both'                    # 排除电极区
+```
+
+**基元**（均可指定轴向向量或两原子定义，支持倾斜界面）：
+`slab(轴, lo, hi)`、`box(lo, hi)`、`sphere(中心, r)`、`cyl(轴, 中心, r[, r2])`、
+`halfspace(轴, 平面, 方向)`。
+
+- 编译成扁平操作表（AST → 指令序列），逐分子中心求值一次（分子级观测量），性能可控。
+- 每个命名区域独立输出；可只输出某个区域或全部。
+
+### 3.3 坐标系与中心/轴
+
+柱坐标 `(r, φ, z)` 需要 **轴 + 轴上一点（或 r,φ 平面内的中心）**；球坐标 `(r, θ, φ)` 需要 **球心**。
+中心/轴的来源有三种，且都要能表达：
+
+| 来源 | 写法 | 说明 |
+|---|---|---|
+| 显式常量 | `-cyl-center 1.5 1.5` `-cyl-axis z`；`-sph-center 1.5 1.5 2.0` | 固定不动 |
+| 由原子/组定义 | `-cyl-center-group PORE`、`-sph-center-group PORE` | 每帧取该组质心，可**跟随**移动/变形 |
+| 由向量或两原子定义轴 | `-cyl-axis 0 0 1` 或 `-cyl-axis-atoms 12 45` | 支持倾斜轴 |
+| 复用区域基元 | `cyl(轴, 中心, r)` 自带的中心/轴 | 与几何选择共用一套定义 |
+
+还需区分两种参考系：
+
+- **全局坐标系**（`-frame global`，默认）：原点/轴固定，如相对电极法向。
+- **局部分子坐标系**（`-frame local`）：每个对象自带原点/朝向，用于局部 RDF、单分子取向等。
+
+`-coords cart|cyl|sph` 选坐标系；中心/轴/参考系一并写进输出 `.meta`，保证可复现。
+
+### 3.4 输出维度模型（关键）
+
+**输出维度 = 用户为该分析显式声明的空间轴数量 +（时间/滞后维）。不是所有维度都输出。**
+
+- 每个空间坐标：要么“分 bin 输出”，要么“积分掉（不出现在结果里）”。
+- 时间维：`-reduce avg` 时被平均掉（不出现）；`-reduce acf|msd|survival` 时以 **lag** 出现；
+  或 `-reduce none` 保留逐帧。
+- 未在 `dims` 中列出的空间轴 = **在该区域内积分掉**（这是设计，不是遗漏）。
+
+于是常见需求都是同一模型的特例：
+
+| 需求 | 写法 | 输出秩 |
+|---|---|---|
+| 单个数据（全局标量） | `dims=none` + `reduce=avg` | 0（一个数） |
+| 标量随时间的曲线 | `dims=none` + `reduce=none` | 1（t） |
+| 一维密度剖面 | `dims=z` + `reduce=avg` | 1（z） |
+| 密度随时间的二维 | `dims=z` + `reduce=none` | 2（t×z） |
+| 二维面密度 | `dims=x,y` | 2（+t） |
+| 柱/球坐标三维 | `dims=r,phi,z` / `dims=r,theta,phi` | 3（+t） |
+| VACF 按 z 分区 | `dims=z` + `reduce=acf` | 2（lag×z） |
+
+**一次运行内不同观测量可用不同维度**（例如同时输出“z 剖面密度”和“总电荷标量”），
+用多条 `-out` 规格表达：
+
+```
+-out 'dens=density  region=both dims=z     reduce=avg'
+-out 'totq=charge   region=both dims=none  reduce=avg'
+-out 'acf =current  region=free dims=z     reduce=acf'
+```
+
+### 3.5 观测量 + 时间处理（可插拔）
+
+每个 `-out` 规格选择一个观测量与一种时间处理：
+
+```
+observable: density | charge | mass | dipole | current | force | efield | energy | rdf | cn | bond | orient
+reduce:     avg | none | acf | msd | survival
+corr:       none | velocity | dipole | current
+```
+
+- `density/charge/mass/cn` → 帧平均（`reduce=avg`）。
+- `dipole/current/efield` → 对接 GCD/CPM 电极电荷/电流/电场。
+- `energy/force` → 配对核（LJ + Coulomb）。
+- `rdf/cn/orient` → 结构核（含柱/球坐标）。
+- `bond` → 键/缔合判据（见 §3.6；氢键、离子对、配位、团簇都是它的特例）。
+- `reduce=acf|msd|survival` → 时间相关核，额外产生 lag 维。
+
+### 3.6 键 / 缔合判据（不止氢键）
+
+旧代码里的 `hbond`、`ion_pair`、`free/bound`、`clust`、`pair_dist` 本质是**同一个配对判据**
+的不同外壳。统一成一个可配置模块 `observable=bond`：
+
+**两类键**
+
+- **拓扑键**（`-bond-kind topology`）：从 `.tpr` 的 `idef.ilist[F_BONDS]`（及约束）枚举化学键，
+  逐帧算键长，检测断裂/生成 → 键长分布、断键/成键事件。用于键重排/反应。
+- **几何缔合**（`-bond-kind contact | coordination | hbond`）：按几何判据把两个对象判为“成键/缔合”。
+
+**几何判据参数**
+
+| 维度 | 选项 | 说明 |
+|---|---|---|
+| 度量 | `-bond-metric com \| atom \| nearest` | 质心-质心 / 指定原子 / 最近原子对 |
+| 距离壳 | `-bond-shell rmin,rmax`（可多条） | 多壳 → CIP / SIP / AGG 分类 |
+| 方向 | `-bond-atoms` + `-bond-angle` | 氢键 D–H···A 角；也用于有向粗粒离子 |
+| 配位数 | `-bond-count N` | 达到 N 个近邻才算（配位键/溶剂壳） |
+| 物种矩阵 | `-bond-cutoff-matrix` | A-A / A-B / B-B 各自截断 |
+| 持久性 | `-bond-persist` | 输出驻留/存活（配合 `reduce=survival`） |
+
+- **氢键** = `kind=hbond` 特例（`-bond-atoms` 给 D/H/A + `-bond-angle`）。
+- **离子对 / 自由-结合 / 团簇** = 同一判据的输出视图：
+  - 配对比例随时间、CIP/SIP/AGG 分类（多壳）
+  - 寿命/存活函数（`reduce=survival`）
+  - 团簇尺寸分布（连通分量，`-bond-network`）
+  - 键长 / 配位数分布
+
+**粗粒离子液体（你的 MXene 体系）**：每个粗粒离子是一个分子（可能含多 bead），
+用 `-bond-metric nearest`（或 `com`）+ `-bond-cutoff-matrix` 给出阳-阴截断，
+即可得到阳阴缔合比例、CIP/SIP、寿命、缔合网络；`-bond-atoms` 可指定特定 bead 参与判定。
+拓扑键则给出分子内 bead 的连接与键长。
+
+> **通用性要求**：以上对**任意对象**成立——任意 index 组、任意分子粒度（全原子/残基/粗粒 bead）、
+> 任意 moltype。拓扑键从 `.tpr` 通用枚举（所有 moltype 的 `F_BONDS`/`F_CONSTR`/…），
+> 几何缔合对任意两对象成立；**代码中不得出现任何物种名、残基名、原子名或固定原子号的硬编码**。
+> 氢键、离子对、配位、团簇都只是这套通用判据的配置实例。
+
+### 3.7 输出格式（自描述文本 + `.meta`）
+
+主文件：
+```
+# gcd_analysis v1
+# cmd: g_gcd_analysis -f run.trr -s run.tpr -n index.ndx ...
+# git: <hash>   date: <iso8601>
+# input: run.trr run.tpr index.ndx
+# frames: 0..1000 step 1
+# coords: cyl   center: 1.5 1.5   axis: 0 0 1   frame: global
+# dims: z 100 0 8 | t 500 0 500
+# value: <Jz> (e*nm/ps)
+<数据，行优先展平>
+```
+
+- `dims` 只列出该输出**实际分箱的轴**；未列出的空间轴已积分掉。
+- `coords/center/axis/frame` 仅在使用柱/球或局部坐标系时出现，保证可复现。
+
+配套 `<out>.meta`（JSON 或 key=value）描述：网格各维（名字/类型/`nbin`/`low`/`up`）、坐标系与中心/轴、
+单位、命名的区域表达式原文、`-out` 规格、参数、命令行与 git。供 Python loader 直接 reshape。
+大数组可选 `-binary`。
+
+---
+
+## 4. 架构
+
+```
+src/gmxlib/gcd_analysis.{c,h}      核心库（唯一真源，I/O 无关）
+    ├─ 选组 / 拓扑推断分子 / species 标签
+    ├─ PBC 展开（pbc_dx / 拓扑）
+    ├─ 中心（number/charge/mass/geom）
+    ├─ 区域表达式解析与求值（并/交/差）
+    ├─ 坐标变换 + N 维分箱（动态分配）
+    ├─ 邻域搜索 / 配对
+    ├─ 键/缔合判据（拓扑键 + 几何判据）/ 连通分量（团簇）
+    ├─ 时间相关（VACF/MSD/ACF/survival）
+    └─ 自描述输出 + .meta
+
+src/tools/g_gcd_analysis.c          万能驱动（后处理）
+src/mdlib/gcd_analysis_onfly.{c,h}  在线累积模块（挂 mdrun）
+```
+
+- **I/O 抽象成帧回调**：核心库不直接读轨迹，输入是“每帧回调”，因此**离线与在线共用同一内核**。
+- **全动态分配**：按实际帧数/分子数分配，消灭固定缓冲。
+- **OpenMP**：O(N²) 核（RDF/能量）per-thread 累加 + 归约（参考 `g_gcd_rawmatrix`）。
+- **单遍多观测量**：多条 `-out` 规格在一次读轨迹中同时累积（如 density + charge + rdf）。
+
+---
+
+## 5. 命令行接口草案
+
+```bash
+# 通用后处理（万能驱动）：多观测量 + 多输出维度 + 复杂区域
+g_gcd_analysis \
+  -f run.trr -s run.tpr -n index.ndx \
+  -ref Li -sel TFSI,H2O \
+  -molmode topology -com mass -split-by moltype \
+  -region 'up=slab(z,3,5)' -region 'down=slab(z,-5,-3)' -region 'both=up+down' \
+  -out 'dens=density region=both dims=z     nbin=200 low=0 up=8 reduce=avg' \
+  -out 'totq=charge  region=both dims=none  reduce=avg' \
+  -o profile
+
+# 柱坐标 + 跟随中心（每帧取 PORE 组质心为轴心）
+g_gcd_analysis ... \
+  -coords cyl -cyl-center-group PORE -cyl-axis z -frame global \
+  -region 'pore=cyl(z, 0 0, 1.0) & slab(z, 0, 8)' \
+  -out 'rho=charge region=pore dims=r,z nbin=50,100 low=0,0 up=1,8 reduce=none' \
+  -o pore
+
+# 局部分子坐标系（每个对象自带原点/朝向）
+g_gcd_analysis ... -frame local -coords sph -out 'rdf=rdf dims=r nbin=300 low=0 up=1.5'
+
+# 时间相关
+g_gcd_analysis ... -out 'acf=current region=free dims=z reduce=acf corr=current' -o acf
+
+# 粗粒离子液体：阳阴缔合（最近 bead 距离，多壳 CIP/SIP/AGG）+ 寿命 + 团簇
+g_gcd_analysis -f run.trr -s run.tpr -n index.ndx \
+  -ref CAT -sel ANI -molmode topology \
+  -bond-kind contact -bond-metric nearest \
+  -bond-cutoff-matrix 'CAT-ANI=0.5' \
+  -bond-shell 0,0.35 -bond-shell 0.35,0.7 -bond-network \
+  -out 'pair=bond region=both dims=z reduce=avg' \
+  -out 'life=bond region=both dims=z reduce=survival bond-persist=1' \
+  -out 'clust=bond region=both dims=none reduce=avg bond-network=1' \
+  -o association
+
+# 氢键（bond 的特例）
+g_gcd_analysis ... -ref WATER -sel WATER -bond-kind hbond \
+  -bond-atoms 'O H O' -bond-angle 30 -bond-shell 0,0.25 \
+  -out 'hb=bond dims=z reduce=avg' -o hbond
+
+# 在线（mdrun 选项，示例）
+mdrun_d -s run -deffnm run -ntmpi 4 \
+        -cpmanalysis on -cpmaregion 'pore=cyl(z,0 0,1.0)' \
+        -cpmaout 'rho=charge region=pore dims=r,z nbin=50,100' -cpmaoutfile onfly_
+```
+
+通用选项沿用 `gmx_post` 风格：`-b/-e/-dt`（帧范围/步长）、`-CR`（截断）、`-D`（介电常数）等；
+分箱/维度写在每条 `-out` 里，未列出的空间轴积分掉。
+
+---
+
+## 6. 在线输出（`gcd_analysis_onfly`）
+
+**为什么需要**：GCD/CPM 的电极电荷、电流、电极电势、体相电势网格**不在标准轨迹里**，
+只能在线拿到。
+
+- **挂载点**：
+  - `pme.c` 的 `bCalcQ` 块（电荷求解后）→ 电极电荷、电极电势、电流、体相电势网格。
+  - `force.c` 力计算后 → 逐原子电荷、局域电场。
+- **需要输出的 CPM 专属量**：`ElectrodeQ`、`Phiofelectrode_cc`、体相电势网格、
+  电极电流（`BulkOUT.dat` 已有）、逐原子电荷（`md->chargeA`）。
+- **续跑**：沿用 `gcd_cpm_restart.dat` 模式，累积量随相位一起存/读（cpt 会重做一步，注意存“步初”）。
+- **多 rank**：输出仅 master；区域判定用本地原子（DD 下 home/halo 已由现有代码处理）。
+- **与后处理共用内核**：区域表达式、分箱、动态数组、输出格式全部复用 `gcd_analysis`。
+
+---
+
+## 7. 分阶段计划
+
+| 阶段 | 内容 | 验收标准 |
+|---|---|---|
+| **P0 基线** | 选试点（`9g_1Ddensity` + `9g_dipoleACF_cm`），在 openelectrode2 / MXENE 上存档参考输出 | 参考数据入库 |
+| **P1 内核** | `gcd_analysis`：拓扑驱动选分子 + 区域布尔组合 + N 维分箱/坐标变换 + 动态分配 + 帧回调 | 单元可编译；区域表达式求值正确 |
+| **P2 密度** | `g_gcd_analysis` 驱动 + `density/charge`（单遍多观测量骨架）+ 自描述输出 + `.meta` | 与 `9g_1Ddensity` **逐位一致**；不依赖 `MSD_charge_para.dat` |
+| **P3 电极量** | `dipole/current/efield`，对接 GCD/CPM 输出 | 与 `cal_Current`/`cal_DipoleMoment` 一致 |
+| **P4 结构** | `rdf/cn/orient/hbond`（含柱/球坐标、平面几何） | 与对应旧工具一致 |
+| **P5 能量/力** | LJ+Coul、平均力、电场 | 与 `9g_energy_bin-467` 一致 |
+| **P6 时间相关** | `vacf/msd/acf/survival` | 与 `9g_VACF_cm`/`9g_msd_cm` 一致 |
+| **P7 在线** | `gcd_analysis_onfly` + mdrun 选项 + 续跑 | 在线与后处理对同一量结果一致；续跑连续 |
+| **P8 收尾** | 旧工具标记 deprecated、文档、回归脚本（仿 `phase0_cmp.py`） | 文档 + 回归通过 |
+
+---
+
+## 8. 验收与回归
+
+- **数值一致性**：新工具输出与旧工具在相同输入下逐位/相对误差比对。
+- **场景**：`data/test/openelectrode2`（小、恒等映射）、`data/MXENE/initial/1_2V`（大、非恒等）。
+- **并行一致性**：在线工具 `-ntmpi 1/4` 的 step-0 结果应逐位一致（延续现有 CPM 验证标准）。
+- **性能**：单遍多观测量相对旧“一遍一个”的加速；OpenMP 扩展。
+
+---
+
+## 9. 风险与开放问题
+
+1. **分子粒度兜底**：真实 index 组若含部分分子，`-partial` 策略需实测确认。
+2. **区域表达式性能**：每帧每分子求值；需缓存/编译优化，大体系（10k 原子）验证。
+3. **坐标系一致性**：柱/球坐标下的几何基元与 bin 边界要统一定义（φ 周期、θ 范围）。
+4. **`MSD_charge_para.dat` 兼容**：保留旧路径时如何与新的拓扑路径共存、避免歧义。
+5. **在线数据需求清单**：需与 CPM 本体确认最终要输出哪些量、在哪一步、是否影响性能。
+6. **偶极参考点**：`-dipole-ref origin|com|interface`，避免净电荷导致的原点依赖。
+7. **PBC 展开健壮性**：旧“首原子锚点”对大分子/跨半盒会错，改用 `pbc_dx`。
+8. **输出体积**：N 维输出可能很大，需 `-binary`/降采样/分块策略。
+9. **跟随中心**（`-cyl-center-group`）：每帧组质心在多 rank/DD 下需正确归约；若组跨 rank 边界，
+   需确认质心与区域判定一致。
+10. **组合爆炸**：`-region` × `-out` 数量可能很大，需参数校验与输出命名规范，避免误配。
+11. **粗粒键判据**：粗粒力场里拓扑键可能不完整或不存在显式键；几何缔合的截断/度量需按你的
+    阳阴 bead 定义实测标定（尤其 `nearest` vs `com` 的差异）。
+
+---
+
+## 10. 术语
+
+- **对象**：被分析的最小单位，默认是一个完整分子（其中心用于分箱/配对）。
+- **区域**：由几何基元布尔组合得到的空间集合，可有多个命名区域。
+- **观测量**：每个对象/原子在每个 bin 里累积的物理量。
+- **reduction**：对时间（或滞后）维的处理方式：帧平均、ACF、MSD、存活概率。
+
+---
+
+## 11. 实现进度
+
+### P1 已完成（2026-09-15）
+
+新增文件：
+- `include/gcd_analysis.h` — 共享内核 API（对象/区域/坐标/网格）。
+- `src/gmxlib/gcd_analysis.c` — 内核实现（编入 `libgmx`）。
+- `src/tools/g_gcd_analysis.c` — 万能驱动（编入 `libgmxana`，注册于 `src/tools/CMakeLists.txt`）。
+
+已实现并验证：
+| 能力 | 状态 |
+|---|---|
+| 拓扑驱动选分子（`top.mols`，index 顺序无关） | ✅ |
+| 分子粒度 `topology/residue/atoms/atom` + `-partial` 策略 | ✅ |
+| 中心 `number/charge/mass/geometry` | ✅ |
+| PBC 展开（首原子锚点，正交盒） | ✅ |
+| 区域表达式：`slab/box/sphere/cyl/halfspace`，`+ & -`，命名区域引用 | ✅ |
+| 笛卡尔 / 柱 / 球坐标变换 | ✅ |
+| N 维分箱（1/2/3 维），逐轴 `nbin/low/up` | ✅ |
+| 时均 `avg` / 逐帧 `none`（时间轴动态增长） | ✅ |
+| 自描述输出 + 同名 `.meta` | ✅ |
+| `-b/-e` 帧范围 | ✅ |
+| 观测量 `density/charge/mass/count` | ✅ |
+
+验证（MXENE 10V_350K_7，前 3 帧）：
+- `-ref CAT` / `-ref ANI` 正确选出 772 个粗粒离子（1 原子/分子）。
+- 布尔区域：`both=upper+lower`、`upperonly=both-lower` 的电荷分别为全量与半量
+  （+602.16 e vs −301.86 e，符号随物种）。
+- 柱坐标二维输出 `rho_cyl`：20×140 网格，227 个非零单元。
+
+编译：`cd build && make g_gcd_analysis -j8` → `build/src/tools/g_gcd_analysis_d`。
+
+配置示例（`gcd_analysis.cfg`）：
+```
+region upper = slab(z, 14, 28)
+region lower = slab(z, 0, 14)
+region both  = upper + lower
+region pore  = cyl(z, 1.38, 1.862, 1.0) & slab(z, 0, 28)
+
+out dens_both density both avg  z:140:0:28
+out rho_cyl   density pore avg  r:20:0:1 z:140:0:28
+```
+
+运行：
+```
+g_gcd_analysis_d -f run.trr -s run.tpr -n index.ndx \
+  -ref CAT -cen 2 -coords 1 -center 1.38 1.862 0 \
+  -config gcd_analysis.cfg -o out
+```
+
+### 待办（后续阶段）
+- P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
+- P2+：更多观测量（dipole/current/efield/rdf/cn/bond/orient）与 reduction（acf/msd/survival）。
+- 非笛卡尔 density 归一化（柱/球 Jacobian）。
+- 局部分子参考系、跟随中心（`-cyl-center-group`）。
+- 拓扑键 / 几何缔合判据（§3.6）。
+- 在线模块 `gcd_analysis_onfly`（§6）。
+

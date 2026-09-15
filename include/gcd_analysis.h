@@ -1,0 +1,197 @@
+/*
+ * gcd_analysis.h - shared kernel for the GCD/CPM general post-analysis tools.
+ *
+ * This is the "single source of truth" for object selection, PBC handling,
+ * molecule centers, spatial region expressions, coordinate transforms and
+ * N-dimensional binning.  Both the offline driver (g_gcd_analysis) and the
+ * future on-the-fly module (gcd_analysis_onfly) are meant to use it.
+ *
+ * Design notes (see docs/gcd_cpm_postanalysis.md):
+ *   - Zero hardcoded species/atom names/atom numbers/molecule counts.
+ *   - Objects are whole molecules derived from the topology; the index group
+ *     only selects which atoms are considered.  Index order does not matter.
+ *   - Region is a boolean expression over geometric primitives (+ & -).
+ *   - Output dimensionality is exactly the set of declared bin axes.
+ *
+ * Units are the GROMACS internal ones: nm, ps, amu, e, kJ/mol.
+ */
+
+#ifndef GCD_ANALYSIS_H
+#define GCD_ANALYSIS_H
+
+#include "typedefs.h"
+#include "vec.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define GCD_MAXDIM   3
+#define GCD_NAMELEN  32
+#define GCD_MAXOUT   64
+#define GCD_MAXSEL   32
+
+/* ------------------------------------------------------------------ */
+/* Enumerations                                                       */
+/* ------------------------------------------------------------------ */
+
+typedef enum {
+    gcdCOORD_CART = 0,   /* (x, y, z)                      */
+    gcdCOORD_CYL,        /* (r, phi, z)                    */
+    gcdCOORD_SPH         /* (r, theta, phi)                */
+} gcd_coord_t;
+
+typedef enum {
+    gcdCEN_NUMBER = 0,   /* uniform weights                */
+    gcdCEN_CHARGE,       /* charge weighted                */
+    gcdCEN_MASS,         /* mass weighted                  */
+    gcdCEN_GEOM          /* geometry (uniform) center      */
+} gcd_center_t;
+
+typedef enum {
+    gcdMOL_TOPOLOGY = 0, /* whole molecules from topology  */
+    gcdMOL_RESIDUE,      /* consecutive same resind        */
+    gcdMOL_ATOMS,        /* user-given atoms per molecule  */
+    gcdMOL_ATOM          /* every atom is its own object   */
+} gcd_molmode_t;
+
+typedef enum {
+    gcdPART_ERROR = 0,   /* a partially selected molecule is fatal */
+    gcdPART_IGNORE,      /* drop partially selected molecules      */
+    gcdPART_FRAGMENT     /* keep the selected atoms as an object   */
+} gcd_partial_t;
+
+typedef enum {
+    gcdOBS_DENSITY = 0,  /* number density                 */
+    gcdOBS_CHARGE,       /* charge density                 */
+    gcdOBS_MASS,         /* mass density                   */
+    gcdOBS_COUNT         /* raw count (no volume norm)     */
+} gcd_obs_t;
+
+typedef enum {
+    gcdRED_AVG = 0,      /* average over frames            */
+    gcdRED_NONE          /* keep the frame (time) axis     */
+} gcd_reduce_t;
+
+/* ------------------------------------------------------------------ */
+/* Binning grid                                                       */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char   name[GCD_NAMELEN];  /* "x","y","z","r","phi","theta" */
+    int    nbin;
+    double low, up;
+} gcd_axis_t;
+
+typedef struct {
+    int        ndim;
+    gcd_axis_t axis[GCD_MAXDIM];
+    int        keep_time;      /* 1: keep time axis, 0: frame average */
+    int        ntime;          /* number of time samples (frames)     */
+    int        ntime_alloc;
+    long       ncell;          /* product of nbin                     */
+    double    *acc;            /* [ncell] or [ncell*ntime_alloc]      */
+    long       nsample;        /* frames accumulated                  */
+} gcd_grid_t;
+
+/* ------------------------------------------------------------------ */
+/* Region expression (boolean combination of primitives)              */
+/* ------------------------------------------------------------------ */
+
+typedef enum {
+    gcdREG_SLAB = 0, gcdREG_BOX, gcdREG_SPHERE, gcdREG_CYL, gcdREG_HALF,
+    gcdREG_UNION, gcdREG_INTER, gcdREG_DIFF
+} gcd_regop_t;
+
+typedef struct gcd_regnode {
+    gcd_regop_t op;
+    int    axis;        /* 0/1/2 for slab/half/cyl axis          */
+    double lo, hi;      /* slab lo/hi                            */
+    double blo[3], bhi[3]; /* box lower/upper per dimension      */
+    double c[3];        /* center for sphere/cyl                 */
+    double r, r2;       /* sphere radius, cyl inner/outer radii  */
+    int    dir;         /* halfspace direction (+1: x.axis >= lo)*/
+    struct gcd_regnode *a, *b;
+} gcd_regnode_t;
+
+/* ------------------------------------------------------------------ */
+/* Object set (molecules + atoms)                                     */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    int      natoms;             /* atoms in the selected set        */
+    int      nmol;               /* number of objects (molecules)    */
+    atom_id *atom;               /* [natoms] global ids, mol-grouped */
+    int     *mol_start;          /* [nmol+1] offsets into atom[]     */
+    int     *mol_species;        /* [nmol]                           */
+    int      nspecies;
+    char   (*species_name)[GCD_NAMELEN];
+    int     *atom_mol;           /* [natoms] -> local molecule index */
+    int     *atom_inmol;         /* [natoms] -> index within molecule*/
+    real    *mass;               /* [natoms]                         */
+    real    *charge;             /* [natoms]                         */
+    rvec    *x;                  /* [natoms] unwrapped per frame     */
+    rvec    *cen;                /* [nmol] centers of current frame  */
+} gcd_objects_t;
+
+/* ------------------------------------------------------------------ */
+/* API                                                                */
+/* ------------------------------------------------------------------ */
+
+/* Build the object set from the topology and a selected atom group.
+ * Returns 0 on success, non-zero on error (message in errbuf). */
+int  gcd_objects_build(gcd_objects_t *ob, t_topology *top,
+                       int ngrp, const atom_id grp[],
+                       gcd_molmode_t mode, int atoms_per_mol,
+                       gcd_partial_t partial,
+                       char *errbuf, int errlen);
+void gcd_objects_free(gcd_objects_t *ob);
+
+/* Unwrap the current frame into ob->x (per molecule, anchored at its first
+ * atom) and refresh ob->cen according to the center type. */
+void gcd_objects_frame(gcd_objects_t *ob, t_trxframe *fr,
+                       const matrix box, gcd_center_t cen);
+
+/* Region expression parser.  Returns NULL on error.
+ * gcd_region_parse_ex additionally resolves identifiers against previously
+ * defined named regions (names[0..nreg-1] -> regs[0..nreg-1]), so that
+ * "both = up + down" works. */
+gcd_regnode_t *gcd_region_parse(const char *expr, char *errbuf, int errlen);
+gcd_regnode_t *gcd_region_parse_ex(const char *expr,
+                                   const char *const names[],
+                                   gcd_regnode_t *const regs[],
+                                   int nreg,
+                                   char *errbuf, int errlen);
+void           gcd_region_free(gcd_regnode_t *n);
+gmx_bool       gcd_region_inside(const gcd_regnode_t *n, const rvec x);
+
+/* Transform a position into the requested coordinate system.
+ * center/axis are used by CYL/SPH (axis is normalized internally). */
+void gcd_coord_transform(gcd_coord_t c, const rvec x,
+                         const double center[3], const double axis[3],
+                         double out[3]);
+
+/* Grid handling. */
+int  gcd_grid_init(gcd_grid_t *g, int ndim, const gcd_axis_t *axis,
+                   int keep_time, int ntime_alloc);
+void gcd_grid_free(gcd_grid_t *g);
+/* Returns the flat cell index, or -1 if the coordinate is outside. */
+long gcd_grid_cell(const gcd_grid_t *g, const double coord[GCD_MAXDIM]);
+void gcd_grid_accum(gcd_grid_t *g, long cell, int itime, double val);
+void gcd_grid_nextframe(gcd_grid_t *g);
+
+/* Write a grid to a self-describing text file (+ companion .meta).
+ * value_label is e.g. "density (1/nm^3)".  volume_factor is applied to
+ * every accumulated value (e.g. bin volume * nframes) when normalize!=0. */
+int  gcd_grid_write(const gcd_grid_t *g, const char *fn,
+                    const char *value_label,
+                    double scale, const char *coord_note);
+
+/* Convenience: index of an axis name in a coord system, or -1. */
+int gcd_axis_component(gcd_coord_t c, const char *name);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GCD_ANALYSIS_H */
