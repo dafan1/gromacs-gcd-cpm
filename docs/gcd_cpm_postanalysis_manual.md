@@ -532,5 +532,6 @@ Old program → new usage:
 | `cal_solvation_*`, `post2020_*` | `species` |
 | `9g_traj_xyz*`, `9g_distance`, `9g_mol_com_out` | `traj` / `distmat` |
 
-Not (yet) ported: the wall LJ potentials (`LJ-wall-*`), van Hove, and the
-MOF/phase-change specific tools that have no general equivalent.
+Not ported (no general equivalent): the MOF/phase-change specific tools.
+The wall LJ potentials (`LJ-wall-*`) map to `walllj` (`-wall`/`-wallsigma`/
+`-walleps`) and van Hove to `reduce=vanhove`.
