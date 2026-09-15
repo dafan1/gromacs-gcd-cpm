@@ -1,0 +1,12 @@
+# gcd_analysis grid metadata (key = value)
+ndim = 2
+keep_time = 0
+ntime = 0
+nsample = 21
+ncell = 60
+scale = 1
+value = survival probability
+ncomp = 1
+coords = coords=0 cen=2 ref=System
+axis0 = lag 10 0 0.04
+axis1 = z 6 0 6

@@ -1,0 +1,11 @@
+# gcd_analysis v1
+# value: coordination number
+# coords: coords=0 cen=2 ref=System
+# dims: z 6 0 6
+# nsample: 21
+0.5 0.0243902439
+1.5 0.03846153846
+2.5 0
+3.5 0.07317073171
+4.5 0
+5.5 0.04081632653

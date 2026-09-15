@@ -1,0 +1,26 @@
+[ defaults ]
+1               1               no              1.0     1.0
+
+[ atomtypes ]
+LJ      LJ      1.0000  0.0000  A       3.00000e-01     5.00000e-01
+
+[ bondtypes ]
+LJ      LJ      1       2.00000e-01     1.00000e+04
+
+[ moleculetype ]
+MOL     1
+
+[ atoms ]
+1       LJ      1       MOL     LJ1     1       0.0000  1.0000
+2       LJ      1       MOL     LJ2     1       0.0000  1.0000
+3       LJ      1       MOL     LJ3     1       0.0000  1.0000
+
+[ bonds ]
+1       2       1
+2       3       1
+
+[ system ]
+LJ regression test
+
+[ molecules ]
+MOL     16

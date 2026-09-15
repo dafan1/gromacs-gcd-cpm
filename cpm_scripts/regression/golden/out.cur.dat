@@ -1,0 +1,12 @@
+# gcd_analysis v1
+# value: current (e*nm/ps)
+# components: x y z
+# coords: coords=0 cen=2 ref=System
+# dims: z 6 0 6
+# nsample: 21
+0.5 0 0 0
+1.5 0 0 0
+2.5 0 0 0
+3.5 0 0 0
+4.5 0 0 0
+5.5 0 0 0

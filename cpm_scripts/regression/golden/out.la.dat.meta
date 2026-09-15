@@ -1,0 +1,11 @@
+# gcd_analysis grid metadata (key = value)
+ndim = 1
+keep_time = 0
+ntime = 0
+nsample = 21
+ncell = 18
+scale = 1
+value = P(local angle)
+ncomp = 1
+coords = coords=0 cen=2 ref=System
+axis0 = ang 18 0 180

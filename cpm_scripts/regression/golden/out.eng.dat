@@ -1,0 +1,12 @@
+# gcd_analysis v1
+# value: energy (kJ/mol)
+# components: LJ Coul
+# coords: coords=0 cen=2 ref=System
+# dims: z 6 0 6
+# nsample: 21
+0.5 572860727 0
+1.5 837847993.9 0
+2.5 878461913.6 0
+3.5 291735215.6 0
+4.5 1.042941605e+12 0
+5.5 753001262.3 0
