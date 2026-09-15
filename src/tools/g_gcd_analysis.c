@@ -100,6 +100,7 @@ typedef struct {
     char        (*sp_names)[128];
     long         *sp_counts;
     int           sp_n;
+    FILE         *ofp;      /* output file for traj/distmat */
 } gcd_outdef_t;
 
 static int parse_obs(const char *s, gcd_obs_t *o)
@@ -124,6 +125,8 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "freevol") == 0) { *o = gcdOBS_FREEVOL; return 0; }
     if (strcmp(s, "tbond")   == 0) { *o = gcdOBS_TBOND;   return 0; }
     if (strcmp(s, "species") == 0) { *o = gcdOBS_SPECIES; return 0; }
+    if (strcmp(s, "traj")    == 0) { *o = gcdOBS_TRAJ;    return 0; }
+    if (strcmp(s, "distmat") == 0) { *o = gcdOBS_DISTMAT; return 0; }
     return 1;
 }
 
@@ -1413,6 +1416,28 @@ int main(int argc, char *argv[])
             snew(outs[i].sp_counts, 256);
             outs[i].sp_n = 0;
         }
+        else if (outs[i].obs == gcdOBS_TRAJ)
+        {
+            char tfn[1200];
+            snprintf(tfn, sizeof(tfn), "%s.traj.dat", oprefix);
+            outs[i].ofp = fopen(tfn, "w");
+            if (outs[i].ofp == NULL)
+            {
+                gmx_fatal(FARGS, "cannot write %s", tfn);
+            }
+            fprintf(outs[i].ofp, "# step mol x y z\n");
+        }
+        else if (outs[i].obs == gcdOBS_DISTMAT)
+        {
+            char tfn[1200];
+            snprintf(tfn, sizeof(tfn), "%s.distmat.dat", oprefix);
+            outs[i].ofp = fopen(tfn, "w");
+            if (outs[i].ofp == NULL)
+            {
+                gmx_fatal(FARGS, "cannot write %s", tfn);
+            }
+            fprintf(outs[i].ofp, "# step i j distance(nm)\n");
+        }
     }
 
     /* ---------------- main loop ---------------- */
@@ -2425,6 +2450,36 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            if (o->obs == gcdOBS_TRAJ)
+            {
+                for (m = 0; m < ob.nmol; m++)
+                {
+                    rvec xc;
+                    int  k;
+                    for (k = 0; k < 3; k++) xc[k] = ob.cen[m][k];
+                    if (wrap) wrap_into_box(xc, fr.box);
+                    if (!gcd_region_inside(reg, xc)) continue;
+                    fprintf(o->ofp, "%lld %d %.6g %.6g %.6g\n",
+                            (long long)fr.step, m, xc[0], xc[1], xc[2]);
+                }
+                continue;
+            }
+
+            if (o->obs == gcdOBS_DISTMAT)
+            {
+                int j;
+                for (m = 0; m < ob.nmol; m++)
+                {
+                    for (j = m + 1; j < ob.nmol; j++)
+                    {
+                        double d2 = cen_dist2(ob.cen[m], ob.cen[j], fr.box);
+                        fprintf(o->ofp, "%lld %d %d %.6g\n",
+                                (long long)fr.step, m, j, sqrt(d2));
+                    }
+                }
+                continue;
+            }
+
             for (m = 0; m < ob.nmol; m++)
             {
                 rvec   xc;
@@ -3073,6 +3128,10 @@ int main(int argc, char *argv[])
         if (outs[i].sp_counts != NULL)
         {
             sfree(outs[i].sp_counts);
+        }
+        if (outs[i].ofp != NULL)
+        {
+            fclose(outs[i].ofp);
         }
     }
     for (i = 0; i < nregion; i++)
