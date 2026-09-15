@@ -4,6 +4,8 @@
 > 整合进特制版 GROMACS 4.6.7，改造成**通用、可组合、可复现**的后处理工具。
 > 本文是设计计划（不动代码）；实施时遵循 `AGENTS.md`：原代码注释保留、每阶段可编译可回退。
 > 状态：设计已定稿，待开工。
+>
+> **用户手册（英文）见 [`gcd_cpm_postanalysis_manual.md`](gcd_cpm_postanalysis_manual.md)。**
 
 ---
 
