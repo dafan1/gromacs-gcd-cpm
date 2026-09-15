@@ -60,6 +60,7 @@
 
 #include "pme_internalDataStructure.h"
 #include "gcd_cpm.h"
+#include "gcd_cpm_dump.h"
 
 
 static void calc_interpolation_idx(gmx_pme_t pme, pme_atomcomm_t *atc,
@@ -5415,6 +5416,19 @@ int gmx_pme_do(gmx_pme_t pme,
 				}
 			}
 		}
+
+		/* [dump] Optional raw electrode dump (per-site charge + potential),
+		 * written by the master rank only and read offline by
+		 * g_gcd_electrode.  Enabled with the mdrun option -cpmdump. */
+		if (gcd_dump_file != NULL && gcd_dump_file[0] != '\0' && MASTER(cr))
+		{
+			gcd_dump_write(gcd_dump_file,
+			               (long long)gcd_current_step,
+			               (double)gcd_current_step*gcd_dt,
+			               NUserSelectGrid, UserElectrodeID,
+			               Qglob, potElectrodeOut);
+		}
+
         // printf("Calculating average electrode potential...\n");
 		/* [parallel][debug] CPM sub-step timing, enabled with GMX_CPM_TIMING. */
 		gcd_t_count++;

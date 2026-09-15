@@ -1,0 +1,47 @@
+/*
+ * gcd_cpm_dump.h - optional raw dump of GCD/CPM electrode data.
+ *
+ * When enabled (mdrun option -cpmdump <prefix>) the charge-solve step writes,
+ * for every electrode record, the induced charge and the electrode potential
+ * to a self-describing binary file <prefix>.dump.  The file is meant to be
+ * read by the offline analyzer g_gcd_electrode; the MD core only writes raw
+ * data and performs no analysis.
+ *
+ * File layout (little-endian):
+ *   header:  char    magic[8] = "GCDDUMP1"
+ *            int32   nrec            number of electrode records
+ *            int32   ncol            columns per record (2: charge, potential)
+ *            int32   recid[nrec]     atom id of each record (UserElectrodeID)
+ *   records: int64   step
+ *            double  time (ps)
+ *            float   q[nrec]         induced charge (e), record order
+ *            float   phi[nrec]       electrode potential (V), record order
+ *
+ * The header is written once (fresh run, or when the file is empty); a
+ * continuation (step > 0) appends records only.
+ */
+
+#ifndef GCD_CPM_DUMP_H
+#define GCD_CPM_DUMP_H
+
+#include "typedefs.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Output prefix set by the -cpmdump mdrun option; NULL or "" disables it. */
+extern char *gcd_dump_file;
+
+/* Append one record.  Opens/creates the file, writes the header when needed,
+ * appends the record and closes the file.  Only the master rank should call
+ * this.  nrec/recid are used for the header only. */
+void gcd_dump_write(const char *prefix, long long step, double time,
+                    int nrec, const int *recid,
+                    const real *q, const real *phi);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GCD_CPM_DUMP_H */

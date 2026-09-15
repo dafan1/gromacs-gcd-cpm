@@ -480,6 +480,7 @@ int cmain(int argc, char *argv[])
     extern char *gcd_voltage_file;
     extern char *gcd_charge_file;
     extern char *gcd_restart_file;
+    extern char *gcd_dump_file;
 
     t_pargs       pa[] = {
 
@@ -584,7 +585,9 @@ int cmain(int argc, char *argv[])
         { "-cpmcharge", FALSE, etSTR, {&gcd_charge_file},
           "GCD/CPM electrode-charge output file (default out_charge.txt)" },
         { "-cpmrestart", FALSE, etSTR, {&gcd_restart_file},
-          "GCD/CPM restart-state file for continuations (default gcd_cpm_restart.dat)" }
+          "GCD/CPM restart-state file for continuations (default gcd_cpm_restart.dat)" },
+        { "-cpmdump", FALSE, etSTR, {&gcd_dump_file},
+          "GCD/CPM raw electrode dump prefix (<prefix>.dump); empty disables it" }
     };
     gmx_edsam_t   ed;
     unsigned long Flags, PCA_Flags;

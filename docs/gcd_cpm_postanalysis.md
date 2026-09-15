@@ -320,23 +320,43 @@ g_gcd_electrode -dump edump -s run.tpr -n index.ndx \
   `ElectrodeQ[rec] = md->chargeA[atom_of_record(rec)]`）。
 - `BulkOUT.dat`：体相/正极/负极平均电位，以及（GCD 下）施加电荷与电流。
 
-### 6.3 待补的运行时原始输出（新增开关，如 `-cpmdump <prefix>`）
+### 6.3 运行时原始输出：`-cpmdump <prefix>`（已实现）
+
+新增 mdrun 开关 `-cpmdump <prefix>`（空则关闭），在每个电荷求解步由 master rank 把
+**逐电极记录的电荷与电位**追加写入 `<prefix>.dump`（自描述二进制）：
+
+```
+header:  char magic[8]="GCDDUMP1"; int32 nrec; int32 ncol(=2); int32 recid[nrec]
+record:  int64 step; double time(ps); float q[nrec](e); float phi[nrec](V)
+```
+
+- 数据源：`Qglob`（逐点电荷）与 `potElectrodeOut`（逐点电位），记录序；`recid` 即
+  `UserElectrodeID`（记录 → 原子号），因此分析端无需再读 `itpgcd.bin`。
+- 续跑（step>0）只追加记录，不重写 header；fresh run（step 0）截断重建。
+- 已实现于 `include/gcd_cpm_dump.h` + `src/mdlib/gcd_cpm_dump.c`，在 `pme.c` 的
+  `bCalcQ` 电荷求解之后调用。
+
+验证（`build/cpm_smoke`，20 步）：
+- dump 的末条记录电荷与 `out_charge.txt` 末行**逐位一致**；
+- `-ntmpi 1` vs `-ntmpi 4` 的 step-0 记录 max |Δq|≈1e-13、|Δφ|=0；
+- 5 步 + 续跑 5 步 → 记录 6→12 条、单一 header、step 连续。
+
+### 6.4 仍待补的运行时原始输出
 
 | 数据 | 来源 | 备注 |
 |---|---|---|
-| 逐电极点**电位** | `Phiofelectrode_cc`（`pme.c`） | 与 `out_charge.txt` 同为记录序 |
-| 逐电极点**电流** | 电荷对时间差分 | 或直接输出电荷，分析端差分 |
-| 体相**电势网格** | `pme.c` 的 bulk 电势 | 体积大，需开关 + 可选二进制/降采样 |
+| 逐电极点**电流** | 电荷对时间差分 | 分析端可由 dump 的电荷差分得到 |
+| 体相**电势网格** | `pme.c` 的 bulk 电势 | 体积大，需独立开关 + 可选降采样 |
 | 逐原子电荷 | `md->chargeA`（`force.c`） | 可选，用于局域电场 |
 
-### 6.4 分析端 `g_gcd_electrode`
+### 6.5 分析端 `g_gcd_electrode`
 
 - 读原始文件（记录序 → 原子序用 `itpgcd.bin` 的 `UserElectrodeID` 映射）。
 - 复用 `gcd_analysis`：按电极分组/区域做 `avg`、`acf`（电流自相关 → 电导）、
   与轨迹里的离子量联合分箱。
 - 多 rank 一致性：只分析 master 写的文件，天然与并行无关。
 
-### 6.5 待确认
+### 6.6 待确认
 
 - 体相电势网格的体量（是否值得落盘，还是只在需要时开）。
 - 输出频率（复用 `OutQfreq`/`freqOut` 还是独立开关）。
@@ -505,6 +525,13 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
   （其余为对尖峰做线性插值的误差）。
 - 命令与产物见 `build/post_test/p0_work/`（build 不进仓库）。
 
+### GCD/CPM 运行时落盘（2026-09-15）
+
+- 新增 `-cpmdump <prefix>`：`include/gcd_cpm_dump.h` + `src/mdlib/gcd_cpm_dump.c`，
+  在 `pme.c` 的 `bCalcQ` 电荷求解后由 master 写 `<prefix>.dump`（逐点电荷+电位）。
+- 读取器：`cpm_scripts/read_dump.py`（查看）、`cpm_scripts/cmp_dump.py`（比对）。
+- 验证：与 `out_charge.txt` 逐位一致；单/多 rank step-0 一致；续跑追加正常。
+
 ### 待办（后续阶段）
 - P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
 - P2 续：`efield` 观测量；团簇（连通分量）；survival 的连续（非间歇）口径。
@@ -512,5 +539,5 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。
 - 局部分子参考系、跟随中心（`-cyl-center-group`）。
 - 拓扑键（`F_BONDS`）/ 几何缔合判据（§3.6）。
-- 运行时电极数据落盘 + 分析器 `g_gcd_electrode`（§6）。
+- 分析器 `g_gcd_electrode`：读 `<prefix>.dump`，复用 `gcd_analysis` 做 `avg`/`acf`（§6.5）。
 

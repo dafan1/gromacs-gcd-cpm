@@ -1,0 +1,90 @@
+/*
+ * gcd_cpm_dump.c - implementation of the optional GCD/CPM electrode dump.
+ *
+ * See include/gcd_cpm_dump.h for the file layout.  The MD core only writes
+ * raw data here; all analysis is done offline by g_gcd_electrode.
+ */
+
+#ifdef HAVE_CONFIG_H
+#include <config.h>
+#endif
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "typedefs.h"
+#include "gmx_fatal.h"
+#include "gcd_cpm_dump.h"
+
+/* Set from the mdrun option -cpmdump (defined in src/kernel/mdrun.c). */
+char *gcd_dump_file = NULL;
+
+static const char GCD_DUMP_MAGIC[8] = { 'G','C','D','D','U','M','P','1' };
+
+void gcd_dump_write(const char *prefix, long long step, double time,
+                    int nrec, const int *recid,
+                    const real *q, const real *phi)
+{
+    char   fn[1024];
+    FILE  *fp;
+    int    i;
+    int    ncol = 2;
+    int    need_header;
+
+    if (prefix == NULL || prefix[0] == '\0')
+    {
+        return;
+    }
+
+    snprintf(fn, sizeof(fn), "%s.dump", prefix);
+
+    /* Fresh run (step 0) truncates; a continuation appends.  "ab+" lets us
+     * inspect the size to decide whether the header is still needed. */
+    fp = fopen(fn, (step > 0) ? "ab+" : "wb+");
+    if (fp == NULL)
+    {
+        gmx_fatal(FARGS, "GCD/CPM dump: cannot open '%s'.", fn);
+    }
+
+    if (step > 0)
+    {
+        if (fseek(fp, 0, SEEK_END) != 0)
+        {
+            fclose(fp);
+            gmx_fatal(FARGS, "GCD/CPM dump: cannot seek in '%s'.", fn);
+        }
+        need_header = (ftell(fp) == 0);
+    }
+    else
+    {
+        need_header = 1;
+    }
+
+    if (need_header)
+    {
+        fwrite(GCD_DUMP_MAGIC, sizeof(char), sizeof(GCD_DUMP_MAGIC), fp);
+        fwrite(&nrec, sizeof(int), 1, fp);
+        fwrite(&ncol, sizeof(int), 1, fp);
+        for (i = 0; i < nrec; i++)
+        {
+            int id = (recid != NULL) ? recid[i] : i;
+            fwrite(&id, sizeof(int), 1, fp);
+        }
+    }
+
+    fwrite(&step, sizeof(long long), 1, fp);
+    fwrite(&time, sizeof(double), 1, fp);
+    for (i = 0; i < nrec; i++)
+    {
+        float qf = (float)q[i];
+        fwrite(&qf, sizeof(float), 1, fp);
+    }
+    for (i = 0; i < nrec; i++)
+    {
+        float pf = (float)phi[i];
+        fwrite(&pf, sizeof(float), 1, fp);
+    }
+
+    fclose(fp);
+}
