@@ -60,6 +60,8 @@
 #include "txtdump.h"
 #include "coulomb.h"
 #include "pme.h"
+#include "pme_internalDataStructure.h"
+#include "gcd_cpm.h"
 #include "mdrun.h"
 #include "domdec.h"
 #include "partdec.h"

@@ -1,1 +1,5 @@
-work/
+# Scratch output from regression runs (REGRESSION_WORK, default "work/").
+# Ignore any top-level directory except the tracked system/ and golden/.
+/*/
+!/system/
+!/golden/
