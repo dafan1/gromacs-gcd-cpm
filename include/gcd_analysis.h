@@ -71,7 +71,8 @@ typedef enum {
     gcdOBS_CN,           /* coordination number to -sel, scalar */
     gcdOBS_BOND,         /* association fraction to -sel, scalar */
     gcdOBS_POS,          /* molecule position (used by reduce=msd) */
-    gcdOBS_RDF           /* radial distribution to -sel */
+    gcdOBS_RDF,          /* radial distribution to -sel */
+    gcdOBS_ORIENT        /* molecular orientation angle distribution */
 } gcd_obs_t;
 
 typedef enum {

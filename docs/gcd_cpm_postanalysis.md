@@ -428,6 +428,7 @@ g_gcd_electrode -dump edump -s run.tpr -n index.ndx \
 | reduction `survival`（离子对存活概率 vs lag，逐 cell/壳） | ✅ |
 | reduction `msd`（均方位移 vs lag，逐 cell，观测 `pos`） | ✅ |
 | 观测量 `rdf`（到 `-sel` 的径向分布 g(r)，可叠加空间维） | ✅ |
+| 观测量 `orient`（分子取向角分布 P(angle)，可叠加空间维） | ✅ |
 
 验证（MXENE 10V_350K_7，前 3 帧）：
 - `-ref CAT` / `-ref ANI` 正确选出 772 个粗粒离子（CAT 为 3 bead，ANI 为 1 bead）。
@@ -446,6 +447,8 @@ g_gcd_electrode -dump edump -s run.tpr -n index.ndx \
   符合受限离子液体的量级。
 - `rdf`（CAT 周围 ANI）：r<0.37 nm 为 0（排除体积），r≈0.46 nm 处第一配位峰 g≈4.0，
   之后振荡趋近 1；`rdfz` 输出 (r × z) 二维。
+- `orient`（CAT，`-pA1 0 -pA2 1 -pA3 2 -orient 1`）：P(angle) 对 36 个角度 bin
+  求和为 1.0，呈非均匀分布；`oriz` 输出 (ang × z) 二维。
 
 修复：`survival`/`msd` 的状态数组扩容原用 `sfree`+`snew`（会清空已存数据），已改为
 `srenew` + 时间优先布局，扩容只追加、保留已存帧。
@@ -497,8 +500,7 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 
 ### 待办（后续阶段）
 - P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
-- P2 续：其余观测量（efield/orient）与 reduction（msd 各向异性）；bond 物种截断矩阵、
-  团簇（连通分量）；survival 的连续（非间歇）口径。
+- P2 续：`efield` 观测量；bond 物种截断矩阵、团簇（连通分量）；survival 的连续（非间歇）口径。
 - 偶极参考点选项 `-dipole-ref origin|com|interface`；current 的分子总电荷/原子两种口径。
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。
 - 局部分子参考系、跟随中心（`-cyl-center-group`）。
