@@ -44,75 +44,153 @@
 #define POT_UNIT 0.010364272
 
 typedef struct {
-    int        pnx, pny, pnz;
+    int        pnx, pny, pnz;      /* global (stitched) grid dims */
     int        nkx, nky, nkz;
-    int        six, siy, siz, order;
+    int        order;
     double     box[9];
-    long       hdr;
-    long       recsize;
     long       nrec;
     long long *step;
     double    *time;
-    long      *off;
-    FILE      *fp;
+    int        nrank;
+    FILE     **rfp;
+    int       *rpnx, *rpny, *rpnz; /* rank-local dims */
+    int       *rsx, *rsy, *rsz;    /* rank-local offsets */
+    long      *rrecsize;
 } gcd_potgrid_t;
+
+static int grid_read_header(FILE *fp, int *pnx, int *pny, int *pnz,
+                            int *nkx, int *nky, int *nkz,
+                            int *six, int *siy, int *siz, int *order, double box[9])
+{
+    char magic[8];
+    int  iv[10];
+
+    if (fread(magic, 1, 8, fp) != 8 || memcmp(magic, "GCDGRID1", 8) != 0)
+    {
+        return 1;
+    }
+    if (fread(iv, sizeof(int), 10, fp) != 10 ||
+        fread(box, sizeof(double), 9, fp) != 9)
+    {
+        return 1;
+    }
+    *pnx = iv[0]; *pny = iv[1]; *pnz = iv[2];
+    *nkx = iv[3]; *nky = iv[4]; *nkz = iv[5];
+    *six = iv[6]; *siy = iv[7]; *siz = iv[8]; *order = iv[9];
+    return 0;
+}
 
 static int grid_open(gcd_potgrid_t *G, const char *prefix)
 {
     char fn[1024];
-    int  iv[10];
-    int  i;
+    int  i, r, have_single;
+
+    memset(G, 0, sizeof(*G));
 
     snprintf(fn, sizeof(fn), "%s.grid", prefix);
-    G->fp = fopen(fn, "rb");
-    if (G->fp == NULL)
     {
-        fprintf(stderr, "g_gcd_couple: cannot open '%s' (single-rank grid)\n", fn);
-        return 1;
-    }
-    {
-        char magic[8];
-        if (fread(magic, 1, 8, G->fp) != 8 || memcmp(magic, "GCDGRID1", 8) != 0)
+        FILE *t = fopen(fn, "rb");
+        have_single = (t != NULL);
+        if (t != NULL)
         {
-            fprintf(stderr, "g_gcd_couple: '%s' is not a GCDGRID1 file\n", fn);
-            fclose(G->fp);
+            fclose(t);
+        }
+    }
+
+    if (have_single)
+    {
+        G->nrank = 1;
+    }
+    else
+    {
+        G->nrank = 0;
+        while (1)
+        {
+            FILE *t;
+            snprintf(fn, sizeof(fn), "%s.r%d.grid", prefix, G->nrank);
+            t = fopen(fn, "rb");
+            if (t == NULL)
+            {
+                break;
+            }
+            fclose(t);
+            G->nrank++;
+        }
+        if (G->nrank == 0)
+        {
+            fprintf(stderr, "g_gcd_couple: no grid file for prefix '%s'\n", prefix);
             return 1;
         }
     }
-    if (fread(iv, sizeof(int), 10, G->fp) != 10 ||
-        fread(G->box, sizeof(double), 9, G->fp) != 9)
-    {
-        fprintf(stderr, "g_gcd_couple: truncated grid header in '%s'\n", fn);
-        fclose(G->fp);
-        return 1;
-    }
-    G->pnx = iv[0]; G->pny = iv[1]; G->pnz = iv[2];
-    G->nkx = iv[3]; G->nky = iv[4]; G->nkz = iv[5];
-    G->six = iv[6]; G->siy = iv[7]; G->siz = iv[8]; G->order = iv[9];
-    G->hdr = GRID_HDR;
-    G->recsize = 16 + 4L*G->pnx*G->pny*G->pnz;
 
-    fseek(G->fp, 0, SEEK_END);
-    G->nrec = (ftell(G->fp) - G->hdr)/G->recsize;
-    if (G->nrec <= 0)
+    snew(G->rfp, G->nrank);
+    snew(G->rpnx, G->nrank); snew(G->rpny, G->nrank); snew(G->rpnz, G->nrank);
+    snew(G->rsx, G->nrank); snew(G->rsy, G->nrank); snew(G->rsz, G->nrank);
+    snew(G->rrecsize, G->nrank);
+
+    for (r = 0; r < G->nrank; r++)
     {
-        fprintf(stderr, "g_gcd_couple: '%s' has no grid records\n", fn);
-        fclose(G->fp);
-        return 1;
-    }
-    snew(G->step, G->nrec);
-    snew(G->time, G->nrec);
-    snew(G->off,  G->nrec);
-    for (i = 0; i < G->nrec; i++)
-    {
-        G->off[i] = G->hdr + (long)i*G->recsize;
-        fseek(G->fp, G->off[i], SEEK_SET);
-        if (fread(&G->step[i], sizeof(long long), 1, G->fp) != 1 ||
-            fread(&G->time[i], sizeof(double), 1, G->fp) != 1)
+        int    nkx, nky, nkz, order;
+        double box[9];
+        if (G->nrank == 1)
         {
-            fprintf(stderr, "g_gcd_couple: truncated grid record %d\n", i);
-            fclose(G->fp);
+            snprintf(fn, sizeof(fn), "%s.grid", prefix);
+        }
+        else
+        {
+            snprintf(fn, sizeof(fn), "%s.r%d.grid", prefix, r);
+        }
+        G->rfp[r] = fopen(fn, "rb");
+        if (G->rfp[r] == NULL)
+        {
+            fprintf(stderr, "g_gcd_couple: cannot open '%s'\n", fn);
             return 1;
+        }
+        if (grid_read_header(G->rfp[r], &G->rpnx[r], &G->rpny[r], &G->rpnz[r],
+                             &nkx, &nky, &nkz, &G->rsx[r], &G->rsy[r], &G->rsz[r],
+                             &order, box) != 0)
+        {
+            fprintf(stderr, "g_gcd_couple: bad header in '%s'\n", fn);
+            return 1;
+        }
+        G->rrecsize[r] = 16 + 4L*G->rpnx[r]*G->rpny[r]*G->rpnz[r];
+        if (r == 0)
+        {
+            G->nkx = nkx; G->nky = nky; G->nkz = nkz;
+            G->order = order;
+            memcpy(G->box, box, sizeof(box));
+        }
+    }
+
+    G->pnx = G->pny = G->pnz = 0;
+    for (r = 0; r < G->nrank; r++)
+    {
+        if (G->rsx[r] + G->rpnx[r] > G->pnx) G->pnx = G->rsx[r] + G->rpnx[r];
+        if (G->rsy[r] + G->rpny[r] > G->pny) G->pny = G->rsy[r] + G->rpny[r];
+        if (G->rsz[r] + G->rpnz[r] > G->pnz) G->pnz = G->rsz[r] + G->rpnz[r];
+    }
+
+    {
+        long sz;
+        fseek(G->rfp[0], 0, SEEK_END);
+        sz = ftell(G->rfp[0]);
+        G->nrec = (sz - GRID_HDR)/G->rrecsize[0];
+        if (G->nrec <= 0)
+        {
+            fprintf(stderr, "g_gcd_couple: no grid records\n");
+            return 1;
+        }
+        snew(G->step, G->nrec);
+        snew(G->time, G->nrec);
+        for (i = 0; i < G->nrec; i++)
+        {
+            fseek(G->rfp[0], GRID_HDR + (long)i*G->rrecsize[0], SEEK_SET);
+            if (fread(&G->step[i], sizeof(long long), 1, G->rfp[0]) != 1 ||
+                fread(&G->time[i], sizeof(double), 1, G->rfp[0]) != 1)
+            {
+                fprintf(stderr, "g_gcd_couple: truncated grid record %d\n", i);
+                return 1;
+            }
         }
     }
     return 0;
@@ -134,11 +212,39 @@ static int grid_find(const gcd_potgrid_t *G, long long step)
 
 static void grid_read_record(const gcd_potgrid_t *G, int r, float *g)
 {
-    fseek(G->fp, G->off[r] + 16, SEEK_SET);
-    if (fread(g, sizeof(float), (size_t)G->pnx*G->pny*G->pnz, G->fp)
-        != (size_t)G->pnx*G->pny*G->pnz)
+    long n = (long)G->pnx*G->pny*G->pnz;
+    long i;
+    int  rr;
+
+    for (i = 0; i < n; i++)
     {
-        fprintf(stderr, "g_gcd_couple: short read on grid record %d\n", r);
+        g[i] = 0.0f;
+    }
+    for (rr = 0; rr < G->nrank; rr++)
+    {
+        float *tmp = NULL;
+        long   np = (long)G->rpnx[rr]*G->rpny[rr]*G->rpnz[rr];
+        int    ix, iy, iz;
+        snew(tmp, np);
+        fseek(G->rfp[rr], GRID_HDR + (long)r*G->rrecsize[rr] + 16, SEEK_SET);
+        if (fread(tmp, sizeof(float), np, G->rfp[rr]) != (size_t)np)
+        {
+            fprintf(stderr, "g_gcd_couple: short read rank %d record %d\n", rr, r);
+        }
+        for (ix = 0; ix < G->rpnx[rr]; ix++)
+        {
+            for (iy = 0; iy < G->rpny[rr]; iy++)
+            {
+                long sbase = ((long)ix*G->rpny[rr] + iy)*G->rpnz[rr];
+                long gbase = (((long)(G->rsx[rr] + ix)*G->pny
+                               + (G->rsy[rr] + iy))*G->pnz + G->rsz[rr]);
+                for (iz = 0; iz < G->rpnz[rr]; iz++)
+                {
+                    g[gbase + iz] = tmp[sbase + iz];
+                }
+            }
+        }
+        sfree(tmp);
     }
 }
 
@@ -400,8 +506,19 @@ int main(int argc, char *argv[])
     gcd_objects_free(&ob);
     sfree(grid); sfree(hist); sfree(psum);
     sfree(efx); sfree(efy); sfree(efz);
-    sfree(G.step); sfree(G.time); sfree(G.off);
-    fclose(G.fp);
+    sfree(G.step); sfree(G.time);
+    {
+        int r;
+        for (r = 0; r < G.nrank; r++)
+        {
+            if (G.rfp[r] != NULL)
+            {
+                fclose(G.rfp[r]);
+            }
+        }
+    }
+    sfree(G.rfp); sfree(G.rpnx); sfree(G.rpny); sfree(G.rpnz);
+    sfree(G.rsx); sfree(G.rsy); sfree(G.rsz); sfree(G.rrecsize);
     thanx(stderr);
     return 0;
 }

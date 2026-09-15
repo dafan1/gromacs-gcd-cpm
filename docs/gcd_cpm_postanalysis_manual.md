@@ -337,8 +337,10 @@ writes:
 - `<o>.pot.dat` — `step time mean_phi(V)`
 - `<o>.efield.dat` — `step time Ex Ey Ez` (V/nm, local field `E=−∇φ`)
 
-It reads the single-rank `<prefix>.grid`; for a DD run stitch the per-rank
-files first (see `cpm_scripts/gridio.py`) or use `pmf_profile.py`.
+It reads `<prefix>.grid` (single rank) or, when that is absent, stitches the
+DD per-rank files `<prefix>.r<rank>.grid` automatically (using the sub-grid
+origin/size recorded in each header).  The stitched result is identical to a
+single-rank run to within round-off.
 
 ---
 
@@ -451,7 +453,8 @@ g_gcd_couple -grid g -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
   ones exactly for the integer-count observables and to floating-point
   rounding for the energy; the regression test uses `-nt 1` for a
   deterministic golden comparison.
-- `g_gcd_couple` reads a single-rank grid; stitch DD rank files first.
+- `g_gcd_couple` reads `<prefix>.grid`, or stitches the DD per-rank
+  `<prefix>.r<rank>.grid` files automatically.
 - Electrode atoms are frozen in CPM/GCD, so per-atom electrode forces are not
   written (only the electrode charge/potential, which are the meaningful
   quantities).
