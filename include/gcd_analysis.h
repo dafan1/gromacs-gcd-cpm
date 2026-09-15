@@ -65,7 +65,9 @@ typedef enum {
     gcdOBS_DENSITY = 0,  /* number density                 */
     gcdOBS_CHARGE,       /* charge density                 */
     gcdOBS_MASS,         /* mass density                   */
-    gcdOBS_COUNT         /* raw count (no volume norm)     */
+    gcdOBS_COUNT,        /* raw count (no volume norm)     */
+    gcdOBS_DIPOLE,       /* molecular dipole q*(r-rcom), vector */
+    gcdOBS_CURRENT       /* charge-weighted velocity q*v, vector */
 } gcd_obs_t;
 
 typedef enum {
@@ -89,8 +91,9 @@ typedef struct {
     int        keep_time;      /* 1: keep time axis, 0: frame average */
     int        ntime;          /* number of time samples (frames)     */
     int        ntime_alloc;
+    int        ncomp;          /* components per cell (1 scalar, 3 vec)*/
     long       ncell;          /* product of nbin                     */
-    double    *acc;            /* [ncell] or [ncell*ntime_alloc]      */
+    double    *acc;            /* [ncell*ncomp] or [ncell*ntime*ncomp]*/
     long       nsample;        /* frames accumulated                  */
 } gcd_grid_t;
 
@@ -173,18 +176,19 @@ void gcd_coord_transform(gcd_coord_t c, const rvec x,
 
 /* Grid handling. */
 int  gcd_grid_init(gcd_grid_t *g, int ndim, const gcd_axis_t *axis,
-                   int keep_time, int ntime_alloc);
+                   int keep_time, int ntime_alloc, int ncomp);
 void gcd_grid_free(gcd_grid_t *g);
 /* Returns the flat cell index, or -1 if the coordinate is outside. */
 long gcd_grid_cell(const gcd_grid_t *g, const double coord[GCD_MAXDIM]);
-void gcd_grid_accum(gcd_grid_t *g, long cell, int itime, double val);
+void gcd_grid_accum(gcd_grid_t *g, long cell, int itime, int comp, double val);
 void gcd_grid_nextframe(gcd_grid_t *g);
 
 /* Write a grid to a self-describing text file (+ companion .meta).
- * value_label is e.g. "density (1/nm^3)".  volume_factor is applied to
- * every accumulated value (e.g. bin volume * nframes) when normalize!=0. */
+ * value_label is e.g. "density (1/nm^3)".  comp_labels has g->ncomp entries
+ * (may be NULL for scalar).  scale is applied to every accumulated value. */
 int  gcd_grid_write(const gcd_grid_t *g, const char *fn,
                     const char *value_label,
+                    const char *const comp_labels[],
                     double scale, const char *coord_note);
 
 /* Convenience: index of an axis name in a coord system, or -1. */

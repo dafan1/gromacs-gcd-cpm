@@ -900,10 +900,10 @@ int gcd_axis_component(gcd_coord_t c, const char *name)
 /* ================================================================== */
 
 int gcd_grid_init(gcd_grid_t *g, int ndim, const gcd_axis_t *axis,
-                  int keep_time, int ntime_alloc)
+                  int keep_time, int ntime_alloc, int ncomp)
 {
-    int i;
-    long ncell = 1;
+    long nall;
+    int  i;
 
     memset(g, 0, sizeof(*g));
     if (ndim < 0 || ndim > GCD_MAXDIM)
@@ -911,18 +911,20 @@ int gcd_grid_init(gcd_grid_t *g, int ndim, const gcd_axis_t *axis,
         return 1;
     }
     g->ndim = ndim;
+    g->ncell = 1;
     for (i = 0; i < ndim; i++)
     {
         g->axis[i] = axis[i];
-        ncell *= axis[i].nbin;
+        g->ncell *= axis[i].nbin;
     }
-    g->ncell = (ndim > 0) ? ncell : 1;
     g->keep_time = keep_time;
     g->ntime = 0;
     g->ntime_alloc = keep_time ? (ntime_alloc > 0 ? ntime_alloc : 1) : 1;
+    g->ncomp = (ncomp > 0) ? ncomp : 1;
     g->nsample = 0;
-    snew(g->acc, g->ncell * g->ntime_alloc);
-    for (i = 0; i < g->ncell * g->ntime_alloc; i++)
+    nall = g->ncell * g->ntime_alloc * g->ncomp;
+    snew(g->acc, nall);
+    for (i = 0; i < nall; i++)
     {
         g->acc[i] = 0.0;
     }
@@ -962,9 +964,10 @@ long gcd_grid_cell(const gcd_grid_t *g, const double coord[GCD_MAXDIM])
     return cell;
 }
 
-void gcd_grid_accum(gcd_grid_t *g, long cell, int itime, double val)
+void gcd_grid_accum(gcd_grid_t *g, long cell, int itime, int comp, double val)
 {
-    if (cell < 0)
+    long base;
+    if (cell < 0 || comp < 0 || comp >= g->ncomp)
     {
         return;
     }
@@ -980,19 +983,21 @@ void gcd_grid_accum(gcd_grid_t *g, long cell, int itime, double val)
             {
                 na *= 2;
             }
-            srenew(g->acc, (long)g->ncell*na);
-            for (i = (long)g->ncell*old; i < (long)g->ncell*na; i++)
+            srenew(g->acc, (long)g->ncell*na*g->ncomp);
+            for (i = (long)g->ncell*old*g->ncomp;
+                 i < (long)g->ncell*na*g->ncomp; i++)
             {
                 g->acc[i] = 0.0;
             }
             g->ntime_alloc = na;
         }
-        g->acc[cell + (long)itime*g->ncell] += val;
+        base = ((long)itime*g->ncell + cell)*g->ncomp + comp;
     }
     else
     {
-        g->acc[cell] += val;
+        base = (long)cell*g->ncomp + comp;
     }
+    g->acc[base] += val;
 }
 
 void gcd_grid_nextframe(gcd_grid_t *g)
@@ -1009,8 +1014,9 @@ void gcd_grid_nextframe(gcd_grid_t *g)
 /* ================================================================== */
 
 static void gcd_write_meta(const gcd_grid_t *g, const char *fn,
-                           const char *value_label, double scale,
-                           const char *coord_note)
+                           const char *value_label,
+                           const char *const comp_labels[],
+                           double scale, const char *coord_note)
 {
     FILE *fp;
     char  mfn[1024];
@@ -1030,6 +1036,17 @@ static void gcd_write_meta(const gcd_grid_t *g, const char *fn,
     fprintf(fp, "ncell = %ld\n", g->ncell);
     fprintf(fp, "scale = %.16g\n", scale);
     fprintf(fp, "value = %s\n", value_label);
+    fprintf(fp, "ncomp = %d\n", g->ncomp);
+    if (comp_labels != NULL && g->ncomp > 1)
+    {
+        int c;
+        fprintf(fp, "components =");
+        for (c = 0; c < g->ncomp; c++)
+        {
+            fprintf(fp, " %s", comp_labels[c] != NULL ? comp_labels[c] : "?");
+        }
+        fprintf(fp, "\n");
+    }
     fprintf(fp, "coords = %s\n", coord_note != NULL ? coord_note : "cart");
     for (d = 0; d < g->ndim; d++)
     {
@@ -1041,8 +1058,9 @@ static void gcd_write_meta(const gcd_grid_t *g, const char *fn,
 }
 
 int gcd_grid_write(const gcd_grid_t *g, const char *fn,
-                   const char *value_label, double scale,
-                   const char *coord_note)
+                   const char *value_label,
+                   const char *const comp_labels[],
+                   double scale, const char *coord_note)
 {
     FILE *fp;
     int   d, it;
@@ -1056,6 +1074,16 @@ int gcd_grid_write(const gcd_grid_t *g, const char *fn,
 
     fprintf(fp, "# gcd_analysis v1\n");
     fprintf(fp, "# value: %s\n", value_label);
+    if (comp_labels != NULL && g->ncomp > 1)
+    {
+        int c;
+        fprintf(fp, "# components:");
+        for (c = 0; c < g->ncomp; c++)
+        {
+            fprintf(fp, " %s", comp_labels[c] != NULL ? comp_labels[c] : "?");
+        }
+        fprintf(fp, "\n");
+    }
     fprintf(fp, "# coords: %s\n", coord_note != NULL ? coord_note : "cart");
     fprintf(fp, "# dims:");
     for (d = 0; d < g->ndim; d++)
@@ -1073,17 +1101,29 @@ int gcd_grid_write(const gcd_grid_t *g, const char *fn,
 
     if (g->ndim == 0)
     {
-        /* scalar output: one value (averaged) or one per frame */
+        /* scalar/vector output: one row per frame (or a single average) */
         if (g->keep_time)
         {
             for (it = 0; it < g->ntime; it++)
             {
-                fprintf(fp, "%d %.10g\n", it, g->acc[(long)it*g->ncell]*scale);
+                int c;
+                fprintf(fp, "%d", it);
+                for (c = 0; c < g->ncomp; c++)
+                {
+                    fprintf(fp, " %.10g", g->acc[(long)it*g->ncomp + c]*scale);
+                }
+                fprintf(fp, "\n");
             }
         }
         else
         {
-            fprintf(fp, "0 %.10g\n", g->acc[0]*scale);
+            int c;
+            fprintf(fp, "0");
+            for (c = 0; c < g->ncomp; c++)
+            {
+                fprintf(fp, " %.10g", g->acc[c]*scale);
+            }
+            fprintf(fp, "\n");
         }
     }
     else
@@ -1093,13 +1133,15 @@ int gcd_grid_write(const gcd_grid_t *g, const char *fn,
         {
             for (cell = 0; cell < g->ncell; cell++)
             {
-                long   c = cell;
+                long   c2 = cell;
                 double coord[GCD_MAXDIM];
+                long   base;
+                int    c;
                 for (d = g->ndim - 1; d >= 0; d--)
                 {
                     int nb = g->axis[d].nbin;
-                    int idx = (int)(c % nb);
-                    c /= nb;
+                    int idx = (int)(c2 % nb);
+                    c2 /= nb;
                     coord[d] = g->axis[d].low +
                                (idx + 0.5)*(g->axis[d].up - g->axis[d].low)/nb;
                 }
@@ -1111,8 +1153,12 @@ int gcd_grid_write(const gcd_grid_t *g, const char *fn,
                 {
                     fprintf(fp, "%s%.6g", (g->keep_time || d > 0) ? " " : "", coord[d]);
                 }
-                fprintf(fp, " %.10g\n",
-                        g->acc[cell + (long)it*g->ncell]*scale);
+                base = ((long)it*g->ncell + cell)*g->ncomp;
+                for (c = 0; c < g->ncomp; c++)
+                {
+                    fprintf(fp, " %.10g", g->acc[base + c]*scale);
+                }
+                fprintf(fp, "\n");
             }
         }
     }
@@ -1121,6 +1167,6 @@ int gcd_grid_write(const gcd_grid_t *g, const char *fn,
 
     snprintf(mfn, sizeof(mfn), "%s.meta", fn);
     (void)mfn;
-    gcd_write_meta(g, fn, value_label, scale, coord_note);
+    gcd_write_meta(g, fn, value_label, comp_labels, scale, coord_note);
     return 0;
 }

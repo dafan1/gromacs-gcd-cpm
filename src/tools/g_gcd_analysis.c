@@ -51,6 +51,8 @@
 
 #define GCD_MAXREGION 32
 
+static const char *gcd_comp_xyz[3] = { "x", "y", "z" };
+
 typedef struct {
     char           name[GCD_NAMELEN];
     gcd_regnode_t *reg;
@@ -62,6 +64,7 @@ typedef struct {
     char          region[GCD_NAMELEN];
     gcd_reduce_t  reduce;
     int           ndim;
+    int           ncomp;
     gcd_axis_t    axis[GCD_MAXDIM];
     gcd_grid_t    grid;
 } gcd_outdef_t;
@@ -72,7 +75,14 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "charge")  == 0) { *o = gcdOBS_CHARGE;  return 0; }
     if (strcmp(s, "mass")    == 0) { *o = gcdOBS_MASS;    return 0; }
     if (strcmp(s, "count")   == 0) { *o = gcdOBS_COUNT;   return 0; }
+    if (strcmp(s, "dipole")  == 0) { *o = gcdOBS_DIPOLE;  return 0; }
+    if (strcmp(s, "current") == 0) { *o = gcdOBS_CURRENT; return 0; }
     return 1;
+}
+
+static int obs_ncomp(gcd_obs_t o)
+{
+    return (o == gcdOBS_DIPOLE || o == gcdOBS_CURRENT) ? 3 : 1;
 }
 
 static int parse_reduce(const char *s, gcd_reduce_t *r)
@@ -362,6 +372,7 @@ int main(int argc, char *argv[])
             {
                 gmx_fatal(FARGS, "unknown observable '%s'", obs);
             }
+            outs[nout].ncomp = obs_ncomp(outs[nout].obs);
             strncpy(outs[nout].region, reg, GCD_NAMELEN - 1);
             outs[nout].region[GCD_NAMELEN - 1] = '\0';
             if (parse_reduce(red, &outs[nout].reduce) != 0)
@@ -388,12 +399,21 @@ int main(int argc, char *argv[])
         gmx_fatal(FARGS, "no 'out' declarations in %s", config);
     }
 
+    /* currents need velocities in the trajectory */
+    for (i = 0; i < nout; i++)
+    {
+        if (outs[i].obs == gcdOBS_CURRENT)
+        {
+            flags |= TRX_READ_V;
+        }
+    }
+
     /* ---------------- init grids (time axis grows dynamically) -------- */
     for (i = 0; i < nout; i++)
     {
         int keep_time = (outs[i].reduce == gcdRED_NONE);
         if (gcd_grid_init(&outs[i].grid, outs[i].ndim, outs[i].axis,
-                          keep_time, 1) != 0)
+                          keep_time, 1, outs[i].ncomp) != 0)
         {
             gmx_fatal(FARGS, "grid init failed for out '%s'", outs[i].name);
         }
@@ -486,13 +506,40 @@ int main(int argc, char *argv[])
                     cell = 0;
                 }
 
-                switch (o->obs)
+                if (o->obs == gcdOBS_DIPOLE || o->obs == gcdOBS_CURRENT)
                 {
-                    case gcdOBS_CHARGE: val = mol_charge[m]; break;
-                    case gcdOBS_MASS:   val = mol_mass[m];   break;
-                    default:            val = 1.0;           break;
+                    double vec[3] = {0.0, 0.0, 0.0};
+                    int    aa, kk;
+                    for (aa = ob.mol_start[m]; aa < ob.mol_start[m+1]; aa++)
+                    {
+                        int g = ob.atom[aa];
+                        for (kk = 0; kk < 3; kk++)
+                        {
+                            if (o->obs == gcdOBS_DIPOLE)
+                            {
+                                vec[kk] += ob.charge[aa]*(ob.x[aa][kk] - ob.cen[m][kk]);
+                            }
+                            else
+                            {
+                                vec[kk] += ob.charge[aa]*fr.v[g][kk];
+                            }
+                        }
+                    }
+                    for (kk = 0; kk < 3; kk++)
+                    {
+                        gcd_grid_accum(&o->grid, cell, acc_index, kk, vec[kk]);
+                    }
                 }
-                gcd_grid_accum(&o->grid, cell, acc_index, val);
+                else
+                {
+                    switch (o->obs)
+                    {
+                        case gcdOBS_CHARGE: val = mol_charge[m]; break;
+                        case gcdOBS_MASS:   val = mol_mass[m];   break;
+                        default:            val = 1.0;           break;
+                    }
+                    gcd_grid_accum(&o->grid, cell, acc_index, 0, val);
+                }
             }
         }
 
@@ -511,14 +558,23 @@ int main(int argc, char *argv[])
         gcd_outdef_t *o = &outs[i];
         double        scale = 1.0;
         const char   *label = "count";
+        const char   *clab[3] = {NULL, NULL, NULL};
         char          note[128];
 
         switch (o->obs)
         {
-            case gcdOBS_CHARGE: label = "charge (e)";      break;
-            case gcdOBS_MASS:   label = "mass (amu)";      break;
-            case gcdOBS_DENSITY:label = "density (1/nm^3)";break;
-            default:            label = "count";           break;
+            case gcdOBS_CHARGE:  label = "charge (e)";          break;
+            case gcdOBS_MASS:    label = "mass (amu)";          break;
+            case gcdOBS_DENSITY: label = "density (1/nm^3)";    break;
+            case gcdOBS_DIPOLE:  label = "dipole (e*nm)";       break;
+            case gcdOBS_CURRENT: label = "current (e*nm/ps)";   break;
+            default:             label = "count";               break;
+        }
+        if (o->ncomp == 3)
+        {
+            clab[0] = gcd_comp_xyz[0];
+            clab[1] = gcd_comp_xyz[1];
+            clab[2] = gcd_comp_xyz[2];
         }
 
         if (o->obs == gcdOBS_DENSITY && coords == gcdCOORD_CART)
@@ -544,7 +600,8 @@ int main(int argc, char *argv[])
             }
             scale = 1.0/(dV*(double)o->grid.nsample);
         }
-        else if (o->obs == gcdOBS_CHARGE || o->obs == gcdOBS_MASS)
+        else if (o->obs == gcdOBS_CHARGE || o->obs == gcdOBS_MASS ||
+                 o->obs == gcdOBS_DIPOLE || o->obs == gcdOBS_CURRENT)
         {
             scale = 1.0/(double)(o->grid.nsample > 0 ? o->grid.nsample : 1);
         }
@@ -555,9 +612,9 @@ int main(int argc, char *argv[])
             label = "count (unnormalized)";
         }
 
-        sprintf(note, "coords=%d com=%d ref=%s", coords, com, ref);
+        sprintf(note, "coords=%d cen=%d ref=%s", coords, com, ref);
         snprintf(outfn, sizeof(outfn), "%s.%s.dat", oprefix, o->name);
-        if (gcd_grid_write(&o->grid, outfn, label, scale, note) != 0)
+        if (gcd_grid_write(&o->grid, outfn, label, clab, scale, note) != 0)
         {
             gmx_fatal(FARGS, "cannot write %s", outfn);
         }
