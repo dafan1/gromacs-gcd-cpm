@@ -103,12 +103,14 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "orient")  == 0) { *o = gcdOBS_ORIENT;  return 0; }
     if (strcmp(s, "velocity") == 0) { *o = gcdOBS_VELOCITY; return 0; }
     if (strcmp(s, "energy")  == 0) { *o = gcdOBS_ENERGY;  return 0; }
+    if (strcmp(s, "force")   == 0) { *o = gcdOBS_FORCE;   return 0; }
     return 1;
 }
 
 static int obs_ncomp(gcd_obs_t o)
 {
-    if (o == gcdOBS_DIPOLE || o == gcdOBS_CURRENT || o == gcdOBS_VELOCITY)
+    if (o == gcdOBS_DIPOLE || o == gcdOBS_CURRENT || o == gcdOBS_VELOCITY ||
+        o == gcdOBS_FORCE)
     {
         return 3;
     }
@@ -882,6 +884,10 @@ int main(int argc, char *argv[])
         {
             flags |= TRX_READ_V;
         }
+        if (outs[i].obs == gcdOBS_FORCE)
+        {
+            flags |= TRX_READ_F;
+        }
         if (outs[i].obs == gcdOBS_CN || outs[i].obs == gcdOBS_BOND)
         {
             need_pairs = 1;
@@ -1654,7 +1660,7 @@ int main(int argc, char *argv[])
                     }
                 }
                 else if (o->obs == gcdOBS_DIPOLE || o->obs == gcdOBS_CURRENT ||
-                         o->obs == gcdOBS_VELOCITY)
+                         o->obs == gcdOBS_VELOCITY || o->obs == gcdOBS_FORCE)
                 {
                     double vec[3] = {0.0, 0.0, 0.0};
                     double wsum = 0.0;
@@ -1663,7 +1669,7 @@ int main(int argc, char *argv[])
                     {
                         int    g = ob.atom[aa];
                         double w;
-                        if (o->obs == gcdOBS_VELOCITY)
+                        if (o->obs == gcdOBS_VELOCITY || o->obs == gcdOBS_FORCE)
                         {
                             w = (com == 1) ? ob.charge[aa]
                               : (com == 2) ? ob.mass[aa] : 1.0;
@@ -1678,6 +1684,10 @@ int main(int argc, char *argv[])
                             {
                                 vec[kk] += w*(ob.x[aa][kk] - ob.cen[m][kk]);
                             }
+                            else if (o->obs == gcdOBS_FORCE)
+                            {
+                                vec[kk] += w*fr.f[g][kk];
+                            }
                             else
                             {
                                 vec[kk] += w*fr.v[g][kk];
@@ -1685,7 +1695,8 @@ int main(int argc, char *argv[])
                         }
                         wsum += w;
                     }
-                    if (o->obs == gcdOBS_VELOCITY && wsum != 0.0)
+                    if ((o->obs == gcdOBS_VELOCITY || o->obs == gcdOBS_FORCE) &&
+                        wsum != 0.0)
                     {
                         for (kk = 0; kk < 3; kk++)
                         {
@@ -1817,6 +1828,7 @@ int main(int argc, char *argv[])
             case gcdOBS_DIPOLE:  label = "dipole (e*nm)";       break;
             case gcdOBS_CURRENT: label = "current (e*nm/ps)";   break;
             case gcdOBS_VELOCITY:label = "velocity (nm/ps)";    break;
+            case gcdOBS_FORCE:   label = "force (kJ/mol/nm)";   break;
             case gcdOBS_CN:      label = "coordination number"; break;
             case gcdOBS_BOND:    label = "bond fraction";       break;
             default:             label = "count";               break;
@@ -1949,7 +1961,7 @@ int main(int argc, char *argv[])
         }
         else if (o->obs == gcdOBS_CHARGE || o->obs == gcdOBS_MASS ||
                  o->obs == gcdOBS_DIPOLE || o->obs == gcdOBS_CURRENT ||
-                 o->obs == gcdOBS_VELOCITY)
+                 o->obs == gcdOBS_VELOCITY || o->obs == gcdOBS_FORCE)
         {
             scale = 1.0/(double)(o->grid.nsample > 0 ? o->grid.nsample : 1);
         }

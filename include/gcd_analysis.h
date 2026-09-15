@@ -74,7 +74,8 @@ typedef enum {
     gcdOBS_RDF,          /* radial distribution to -sel */
     gcdOBS_ORIENT,       /* molecular orientation angle distribution */
     gcdOBS_VELOCITY,     /* weighted velocity centre (VACF with acf) */
-    gcdOBS_ENERGY        /* LJ + Coulomb interaction energy to -sel */
+    gcdOBS_ENERGY,       /* LJ + Coulomb interaction energy to -sel */
+    gcdOBS_FORCE         /* weighted force centre */
 } gcd_obs_t;
 
 typedef enum {
