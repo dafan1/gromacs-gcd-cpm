@@ -182,6 +182,11 @@ void gcd_objects_free(gcd_objects_t *ob);
 void gcd_objects_frame(gcd_objects_t *ob, t_trxframe *fr,
                        const matrix box, gcd_center_t cen);
 
+/* Weighted center of an arbitrary atom group, made whole by anchoring at its
+ * first atom (minimum image).  w may be NULL for uniform weights. */
+void gcd_group_center(const rvec x[], const atom_id atoms[], int n,
+                      const real w[], const t_pbc *pbc, rvec out);
+
 /* Region expression parser.  Returns NULL on error.
  * gcd_region_parse_ex additionally resolves identifiers against previously
  * defined named regions (names[0..nreg-1] -> regs[0..nreg-1]), so that

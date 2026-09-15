@@ -679,12 +679,13 @@ REGRESSION_UPDATE=1 bash .../run.sh build          # 刷新 golden
 
 ### 待办（剩余）
 
-大部分原计划已完成（P0–P8、三斜盒、非均匀时间步、OpenMP、回归套件、用户手册）。
-仍可选的：
+原计划已全部完成（P0–P8、三斜盒、非均匀时间步、OpenMP、回归套件、单元测试、
+CI、用户手册）。后续补齐的可选项：
 
-- 偶极参考点选项 `-dipole-ref origin|com|interface`；`current` 的分子总电荷/原子两种口径。
-- 非笛卡尔 density 归一化（柱/球 Jacobian）。
-- 跟随中心 `-cyl-center-group`（每帧取组质心，DD 下需归约）。
-- `g_gcd_couple` 直接读 DD 的 per-rank 网格（当前需先用 `gridio.py` 拼接）。
-- van Hove、壁面 LJ 势，以及 MOF/相变专用工具中无通用对应的部分（见手册 §9）。
+- 偶极参考点 `-dipole-ref origin|com`；`current` 的分子总电荷/原子两种口径（`-current-mode`）。
+- 非笛卡尔 density 归一化（柱/球 Jacobian，未声明轴按全域积分）。
+- 跟随中心 `-cylcenter <group>`（每帧取组加权质心；组内先去 PBC 再平均）。
+- `g_gcd_couple` 直接读 DD 的 per-rank 网格并自动拼接。
+- van Hove（`reduce=vanhove`）、壁面 LJ 势（`walllj`）。
+- 仍无通用对应、需专用工具的部分：MOF/相变专用分析（见手册 §9）。
 

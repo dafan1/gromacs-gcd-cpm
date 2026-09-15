@@ -216,6 +216,48 @@ static void test_coords(void)
     CHECK(gcd_axis_component(gcdCOORD_CART, "q") == -1, "unknown axis");
 }
 
+static void test_group_center(void)
+{
+    matrix  box = {{6.0, 0.0, 0.0}, {0.0, 6.0, 0.0}, {0.0, 0.0, 6.0}};
+    t_pbc   pbc;
+    rvec    x[4];
+    atom_id idx[4];
+    real    w[4];
+    rvec    out;
+    int     i;
+
+    set_pbc(&pbc, epbcXYZ, box);
+    for (i = 0; i < 4; i++)
+    {
+        idx[i] = i;
+    }
+
+    setv(x[0], 1.0, 1.0, 1.0);
+    setv(x[1], 3.0, 1.0, 1.0);
+    gcd_group_center(x, idx, 2, NULL, &pbc, out);
+    CHECK(near(out[0], 2.0, 1e-9) && near(out[1], 1.0, 1e-9)
+          && near(out[2], 1.0, 1e-9), "group center (uniform)");
+
+    setv(x[0], 5.9, 1.0, 1.0);
+    setv(x[1], 0.1, 1.0, 1.0);
+    gcd_group_center(x, idx, 2, NULL, &pbc, out);
+    CHECK(near(out[0], 6.0, 1e-9), "group center unwraps across the boundary");
+
+    setv(x[0], 0.0, 0.0, 0.0);
+    setv(x[1], 2.0, 0.0, 0.0);
+    w[0] = 1.0; w[1] = 3.0;
+    gcd_group_center(x, idx, 2, w, &pbc, out);
+    CHECK(near(out[0], 1.5, 1e-9), "group center weighted");
+
+    setv(x[0], 2.0, 3.0, 4.0);
+    gcd_group_center(x, idx, 1, NULL, &pbc, out);
+    CHECK(near(out[0], 2.0, 1e-9) && near(out[1], 3.0, 1e-9)
+          && near(out[2], 4.0, 1e-9), "group center single atom");
+
+    gcd_group_center(x, idx, 0, NULL, &pbc, out);
+    CHECK(near(out[0], 0.0, 1e-9), "group center empty is zero");
+}
+
 static void test_grid(void)
 {
     gcd_grid_t g;
@@ -256,6 +298,7 @@ int main(void)
     test_named_regions();
     test_region_errors();
     test_coords();
+    test_group_center();
     test_grid();
 
     printf("%d passed, %d failed\n", npass, nfail);

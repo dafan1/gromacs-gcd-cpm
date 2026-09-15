@@ -418,10 +418,56 @@ void gcd_objects_frame(gcd_objects_t *ob, t_trxframe *fr,
     }
 }
 
+/* Weighted center of an arbitrary atom group.  The group is made whole by
+ * anchoring at its first atom and taking the minimum image of every other
+ * atom, so a group straddling a periodic boundary still gives a sensible
+ * center.  w may be NULL (uniform weights). */
+void gcd_group_center(const rvec x[], const atom_id atoms[], int n,
+                      const real w[], const t_pbc *pbc, rvec out)
+{
+    rvec   anchor;
+    double wsum = 0.0;
+    double c[3] = {0.0, 0.0, 0.0};
+    int    i, k;
+
+    if (n <= 0)
+    {
+        out[0] = out[1] = out[2] = 0.0;
+        return;
+    }
+    for (k = 0; k < 3; k++)
+    {
+        anchor[k] = x[atoms[0]][k];
+    }
+    for (i = 0; i < n; i++)
+    {
+        int    g  = atoms[i];
+        double wi = (w != NULL) ? (double)w[i] : 1.0;
+        rvec   xa, dx;
+        for (k = 0; k < 3; k++)
+        {
+            xa[k] = anchor[k];
+        }
+        pbc_dx(pbc, x[g], xa, dx);
+        wsum += wi;
+        for (k = 0; k < 3; k++)
+        {
+            c[k] += wi*(anchor[k] + dx[k]);
+        }
+    }
+    if (wsum == 0.0)
+    {
+        wsum = 1.0;
+    }
+    for (k = 0; k < 3; k++)
+    {
+        out[k] = c[k]/wsum;
+    }
+}
+
 /* ================================================================== */
 /* Region expression                                                  */
 /* ================================================================== */
-
 typedef struct {
     const char *p;
     char       *err;

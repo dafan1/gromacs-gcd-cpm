@@ -592,6 +592,76 @@ static double cen_dist2(const t_pbc *pbc, const rvec a, const rvec b)
     return dx[0]*dx[0] + dx[1]*dx[1] + dx[2]*dx[2];
 }
 
+/* Volume element of one grid cell in the requested coordinate system.  The
+ * declared axes contribute their bin width times the Jacobian factor at the
+ * cell center (r for cylindrical, r^2 and sin(theta) for spherical); axes that
+ * are not declared are integrated over their full domain.  Reduces to the
+ * plain box volume for Cartesian coordinates. */
+static double gcd_cell_dv(const gcd_grid_t *g, long cell, gcd_coord_t c,
+                          const matrix box)
+{
+    int    idx[GCD_MAXDIM];
+    long   rem = cell;
+    double dv  = 1.0;
+    int    has_r = 0, has_phi = 0, has_th = 0, has_z = 0;
+    int    d;
+
+    for (d = g->ndim - 1; d >= 0; d--)
+    {
+        idx[d] = (int)(rem % g->axis[d].nbin);
+        rem   /= g->axis[d].nbin;
+    }
+    for (d = 0; d < g->ndim; d++)
+    {
+        double lo  = g->axis[d].low;
+        double hi  = g->axis[d].up;
+        double db  = (hi - lo)/g->axis[d].nbin;
+        double mid = lo + (idx[d] + 0.5)*db;
+        char   c0  = g->axis[d].name[0];
+
+        dv *= db;
+        if (c0 == 'r') has_r   = 1;
+        if (c0 == 'p') has_phi = 1;
+        if (c0 == 't') has_th  = 1;
+        if (c0 == 'z') has_z   = 1;
+
+        if (c == gcdCOORD_CYL && c0 == 'r')
+        {
+            dv *= mid;
+        }
+        if (c == gcdCOORD_SPH && c0 == 'r')
+        {
+            dv *= mid*mid;
+        }
+        if (c == gcdCOORD_SPH && c0 == 't')
+        {
+            dv *= fabs(sin(mid));
+        }
+    }
+    if (c == gcdCOORD_CYL)
+    {
+        if (!has_phi) dv *= 2.0*M_PI;
+        if (!has_z)   dv *= box[2][2];
+        if (!has_r)
+        {
+            double rmax = 0.5*sqrt(box[0][0]*box[0][0] + box[1][1]*box[1][1]);
+            dv *= 0.5*rmax*rmax;
+        }
+    }
+    else if (c == gcdCOORD_SPH)
+    {
+        if (!has_th)  dv *= 2.0;
+        if (!has_phi) dv *= 2.0*M_PI;
+        if (!has_r)
+        {
+            double rmax = 0.5*sqrt(box[0][0]*box[0][0] + box[1][1]*box[1][1]
+                                   + box[2][2]*box[2][2]);
+            dv *= rmax*rmax*rmax/3.0;
+        }
+    }
+    return dv;
+}
+
 /* Non-Gaussian parameters <r^2>, <r^4> and alpha2 = 3<r^4>/(5<r^2>^2)-1
  * per spatial cell, from the stored unwrapped centre trajectories. */
 static void gcd_ngp_from_traj(const gcd_outdef_t *o, gcd_grid_t *dst,
@@ -802,6 +872,7 @@ int main(int argc, char *argv[])
     static int    e        = -1;
     static rvec   center   = {0.0, 0.0, 0.0};
     static rvec   axis     = {0.0, 0.0, 1.0};
+    static char  *cylcenter = NULL;
     static int    pA1      = -1;
     static int    pA2      = -1;
     static int    pA3      = -1;
@@ -865,6 +936,8 @@ int main(int argc, char *argv[])
           "Center for cylindrical/spherical coordinates" },
         { "-axis",    FALSE, etRVEC, {axis},
           "Axis for cylindrical coordinates / polar direction" },
+        { "-cylcenter", FALSE, etSTR, {&cylcenter},
+          "Index group whose per-frame center replaces -center (moving frame)" },
         { "-wrap",    FALSE, etINT,  {&wrap},
           "Wrap centers into the box before region/binning (1/0)" },
         { "-pA1",     FALSE, etINT,  {&pA1},
@@ -922,6 +995,9 @@ int main(int argc, char *argv[])
     t_blocka    *grps = NULL;
     char       **gnames = NULL;
     int          refgrp = -1;
+    atom_id     *cengrp_atoms = NULL;
+    real        *cengrp_w = NULL;
+    int          ncengrp = 0;
     int          i, g;
 
     gcd_objects_t ob;
@@ -933,6 +1009,7 @@ int main(int argc, char *argv[])
     int           have_sel = 0;
     int           need_pairs = 0;
     t_pbc         pbc;
+    rvec          cen_use;
     int          *paircounts = NULL;
     int          *shellcount = NULL;
     int           shellcount_alloc = 0;
@@ -1062,6 +1139,39 @@ int main(int argc, char *argv[])
             fprintf(stderr, "Selected %d selection molecules (%d atoms)\n",
                     obsel.nmol, obsel.natoms);
         }
+    }
+
+    if (cylcenter != NULL)
+    {
+        int cg = -1;
+        for (g = 0; g < grps->nr; g++)
+        {
+            if (strcmp(gnames[g], cylcenter) == 0)
+            {
+                cg = g;
+                break;
+            }
+        }
+        if (cg < 0)
+        {
+            gmx_fatal(FARGS, "cylcenter group '%s' not found in %s",
+                      cylcenter, ndx_file);
+        }
+        ncengrp      = grps->index[cg + 1] - grps->index[cg];
+        cengrp_atoms = &grps->a[grps->index[cg]];
+        if (com == gcdCEN_CHARGE || com == gcdCEN_MASS)
+        {
+            int j;
+            snew(cengrp_w, ncengrp);
+            for (j = 0; j < ncengrp; j++)
+            {
+                int ga = cengrp_atoms[j];
+                cengrp_w[j] = (com == gcdCEN_CHARGE) ? top.atoms.atom[ga].q
+                                                     : top.atoms.atom[ga].m;
+            }
+        }
+        fprintf(stderr, "Following center: group '%s' (%d atoms)\n",
+                cylcenter, ncengrp);
     }
 
     snew(mol_charge, ob.nmol);
@@ -1740,6 +1850,18 @@ int main(int argc, char *argv[])
         }
 
         gcd_set_pbc(&pbc, ePBC, fr.box);
+        {
+            int kk;
+            for (kk = 0; kk < 3; kk++)
+            {
+                cen_use[kk] = center[kk];
+            }
+            if (ncengrp > 0)
+            {
+                gcd_group_center(fr.x, cengrp_atoms, ncengrp, cengrp_w, &pbc,
+                                 cen_use);
+            }
+        }
         gcd_objects_frame(&ob, &fr, fr.box, (gcd_center_t)com);
         if (need_pairs)
         {
@@ -1897,7 +2019,7 @@ int main(int argc, char *argv[])
                         {
                             double c3[3];
                             gcd_coord_transform((gcd_coord_t)coords, xc,
-                                                center, axis, c3);
+                                                cen_use, axis, c3);
                             for (d = 0; d < o->ndim; d++)
                             {
                                 int comp = gcd_axis_component((gcd_coord_t)coords,
@@ -1955,7 +2077,7 @@ int main(int argc, char *argv[])
                         {
                             double c3[3];
                             gcd_coord_transform((gcd_coord_t)coords, xc,
-                                                center, axis, c3);
+                                                cen_use, axis, c3);
                             for (d = 0; d < o->ndim; d++)
                             {
                                 int comp = gcd_axis_component((gcd_coord_t)coords,
@@ -2034,7 +2156,7 @@ int main(int argc, char *argv[])
                         {
                             double c3[3];
                             gcd_coord_transform((gcd_coord_t)coords, xc,
-                                                center, axis, c3);
+                                                cen_use, axis, c3);
                             for (d = 0; d < o->ndim; d++)
                             {
                                 int comp = gcd_axis_component((gcd_coord_t)coords,
@@ -2110,7 +2232,7 @@ int main(int argc, char *argv[])
                     if (o->ndim > 1)
                     {
                         double c3[3];
-                        gcd_coord_transform((gcd_coord_t)coords, xc, center, axis, c3);
+                        gcd_coord_transform((gcd_coord_t)coords, xc, cen_use, axis, c3);
                         for (d = 1; d < o->ndim; d++)
                         {
                             int comp = gcd_axis_component((gcd_coord_t)coords,
@@ -2205,7 +2327,7 @@ int main(int argc, char *argv[])
                     if (o->ndim > 1)
                     {
                         double c3[3];
-                        gcd_coord_transform((gcd_coord_t)coords, xc, center, axis, c3);
+                        gcd_coord_transform((gcd_coord_t)coords, xc, cen_use, axis, c3);
                         for (d = 1; d < o->ndim; d++)
                         {
                             int comp = gcd_axis_component((gcd_coord_t)coords,
@@ -2298,7 +2420,7 @@ int main(int argc, char *argv[])
                     if (o->ndim > 0)
                     {
                         double c3[3];
-                        gcd_coord_transform((gcd_coord_t)coords, xc, center, axis, c3);
+                        gcd_coord_transform((gcd_coord_t)coords, xc, cen_use, axis, c3);
                         for (d = 0; d < o->ndim; d++)
                         {
                             int comp = gcd_axis_component((gcd_coord_t)coords,
@@ -2534,7 +2656,7 @@ int main(int argc, char *argv[])
                     if (o->ndim > 2)
                     {
                         double c3[3];
-                        gcd_coord_transform((gcd_coord_t)coords, xc, center, axis, c3);
+                        gcd_coord_transform((gcd_coord_t)coords, xc, cen_use, axis, c3);
                         for (d = 2; d < o->ndim; d++)
                         {
                             int comp = gcd_axis_component((gcd_coord_t)coords, o->axis[d].name);
@@ -2635,7 +2757,7 @@ int main(int argc, char *argv[])
                             if (o->ndim > 0)
                             {
                                 double c3[3];
-                                gcd_coord_transform((gcd_coord_t)coords, p, center, axis, c3);
+                                gcd_coord_transform((gcd_coord_t)coords, p, cen_use, axis, c3);
                                 for (d = 0; d < o->ndim; d++)
                                 {
                                     int comp = gcd_axis_component((gcd_coord_t)coords,
@@ -2819,7 +2941,7 @@ int main(int argc, char *argv[])
                     if (o->ndim > 1)
                     {
                         double c3[3];
-                        gcd_coord_transform((gcd_coord_t)coords, xc, center, axis, c3);
+                        gcd_coord_transform((gcd_coord_t)coords, xc, cen_use, axis, c3);
                         for (d = 1; d < o->ndim; d++)
                         {
                             int comp = gcd_axis_component((gcd_coord_t)coords, o->axis[d].name);
@@ -2894,7 +3016,7 @@ int main(int argc, char *argv[])
                     if (o->ndim > 0)
                     {
                         double c3[3];
-                        gcd_coord_transform((gcd_coord_t)coords, xc, center, axis, c3);
+                        gcd_coord_transform((gcd_coord_t)coords, xc, cen_use, axis, c3);
                         for (d = 0; d < o->ndim; d++)
                         {
                             int comp = gcd_axis_component((gcd_coord_t)coords,
@@ -2957,7 +3079,7 @@ int main(int argc, char *argv[])
                 if (o->ndim > 0)
                 {
                     double c3[3];
-                    gcd_coord_transform((gcd_coord_t)coords, xc, center, axis, c3);
+                    gcd_coord_transform((gcd_coord_t)coords, xc, cen_use, axis, c3);
                     for (d = 0; d < o->ndim; d++)
                     {
                         int comp = gcd_axis_component((gcd_coord_t)coords,
@@ -3641,9 +3763,32 @@ int main(int argc, char *argv[])
         }
         else if (o->obs == gcdOBS_DENSITY)
         {
-            /* non-Cartesian normalization is not implemented yet */
-            scale = 1.0;
-            label = "count (unnormalized)";
+            /* Non-Cartesian density: the cell volume depends on the position
+             * (Jacobian), so divide each cell by its own volume element and
+             * then apply the plain frame average. */
+            long cell;
+            int  it;
+            for (cell = 0; cell < o->grid.ncell; cell++)
+            {
+                double dv = gcd_cell_dv(&o->grid, cell, (gcd_coord_t)coords, box);
+                if (dv <= 0.0)
+                {
+                    continue;
+                }
+                if (o->grid.keep_time)
+                {
+                    for (it = 0; it < o->grid.ntime; it++)
+                    {
+                        long b = ((long)it*o->grid.ncell + cell)*o->grid.ncomp;
+                        o->grid.acc[b] /= dv;
+                    }
+                }
+                else
+                {
+                    o->grid.acc[(long)cell*o->grid.ncomp] /= dv;
+                }
+            }
+            scale = 1.0/(double)(o->grid.nsample > 0 ? o->grid.nsample : 1);
         }
 
         sprintf(note, "coords=%d cen=%d ref=%s", coords, com, ref);
@@ -3716,6 +3861,10 @@ int main(int argc, char *argv[])
     for (i = 0; i < nsgroup; i++)
     {
         gcd_objects_free(&sgroups[i]);
+    }
+    if (cengrp_w != NULL)
+    {
+        sfree(cengrp_w);
     }
     sfree(paircounts);
     if (shellcount != NULL)

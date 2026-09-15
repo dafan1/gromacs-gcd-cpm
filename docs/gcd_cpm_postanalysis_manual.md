@@ -75,6 +75,7 @@ g_gcd_analysis -f traj.trr -s topol.tpr -n index.ndx \
 | `-coords` | int | 0 | 0 cartesian, 1 cylindrical, 2 spherical |
 | `-center` | vec | `0 0 0` | Centre for cylindrical/spherical coordinates |
 | `-axis` | vec | `0 0 1` | Axis for cylindrical coordinates / polar direction |
+| `-cylcenter` | str | — | Index group whose per-frame center replaces `-center` (moving frame) |
 | `-wrap` | int | 1 | Wrap centres into the box before region/binning (1/0) |
 | `-periodic` | string | — | Periodic axes, e.g. `1,1,0` or `x,y`; unlisted axes are non-periodic |
 | `-config` | string | `gcd_analysis.cfg` | Config file with `region`/`out` declarations |
@@ -173,6 +174,18 @@ The output dimensionality is **exactly the set of axes you declare** in the
 - `-coords 0` (cartesian): axes `x`, `y`, `z`.
 - `-coords 1` (cylindrical): axes `r`, `phi`, `z`, with `-center` and `-axis`.
 - `-coords 2` (spherical): axes `r`, `theta`, `phi`, with `-center` and `-axis`.
+
+For non-cartesian coordinates the `density` observable is normalised by the
+correct cell volume element (the Jacobian): `r·dr·dφ·dz` for cylindrical and
+`r²·sinθ·dr·dθ·dφ` for spherical coordinates; axes that are not declared are
+integrated over their full domain (`2π` in `phi`, `2` in `theta`, the box
+length in `z`).  Cartesian density is unchanged.
+
+`-cylcenter <group>` replaces the fixed `-center` with the (mass/charge
+weighted, per `-cen`) center of an index group evaluated **every frame**, so
+the coordinate system follows a moving reference (e.g. a pore or a drifting
+droplet).  The group is made whole before averaging, so it may straddle a
+periodic boundary.
 
 Bin centres are written (left-edge binning internally).  With `-periodic` you
 can turn off the minimum image on individual axes for confined systems.
