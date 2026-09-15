@@ -1971,21 +1971,31 @@ int main(int argc, char *argv[])
                         }
                     }
                     o->mbin[acc_index*ob.nmol + m] = (int)cell;
-                    for (k = 0; k < 3; k++)
                     {
-                        double v = ob.cen[m][k];
+                        /* Unwrap across frames: minimum image of
+                         * (xcur - xprev) using the full (possibly triclinic)
+                         * box.  Non-periodic axes are scaled x1000 in pbc,
+                         * so they are never wrapped. */
+                        rvec xcur, xprev, dx;
+                        for (k = 0; k < 3; k++)
+                        {
+                            xcur[k]  = ob.cen[m][k];
+                            xprev[k] = (acc_index > 0)
+                                ? o->mtraj[((long)(acc_index - 1)*ob.nmol + m)*3 + k]
+                                : xcur[k];
+                        }
                         if (acc_index > 0)
                         {
-                            double prev = o->mtraj[((long)(acc_index - 1)*ob.nmol
-                                                    + m)*3 + k];
-                            double L = fr.box[k][k];
-                            if (gcd_pbc[k] && L > 0.0)
+                            pbc_dx(&pbc, xcur, xprev, dx);
+                            for (k = 0; k < 3; k++)
                             {
-                                while (v - prev >  0.5*L) v -= L;
-                                while (v - prev < -0.5*L) v += L;
+                                xcur[k] = xprev[k] + dx[k];
                             }
                         }
-                        o->mtraj[((long)acc_index*ob.nmol + m)*3 + k] = v;
+                        for (k = 0; k < 3; k++)
+                        {
+                            o->mtraj[((long)acc_index*ob.nmol + m)*3 + k] = xcur[k];
+                        }
                     }
                 }
                 continue;

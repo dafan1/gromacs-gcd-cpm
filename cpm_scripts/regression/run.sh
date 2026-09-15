@@ -11,6 +11,7 @@
 set -e
 
 BUILD=${1:-build}
+BUILD=$(cd "$BUILD" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
 SYS=$HERE/system
 GOLD=$HERE/golden
