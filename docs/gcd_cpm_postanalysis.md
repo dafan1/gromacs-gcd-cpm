@@ -533,6 +533,7 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
 | 观测量 `cluster`（连通分量团簇尺寸分布，`<o>.clusters.dat`） | ✅ |
 | 观测量 `sk`（面内偏结构因子 S(k)，`-kmax/-kdim`） | ✅ |
 | 观测量 `rdf2d`（二维对分布 g(R,H)，面内径向 + 轴向） | ✅ |
+| 观测量 `freevol`（探针格点法的自由体积分数，`-dx/-probe/-ratom`） | ✅ |
 | `cn`/`bond` 物种截断矩阵（配置 `cutoff <spA> <spB> <r>`） | ✅ |
 
 验证（MXENE 10V_350K_7，前 3 帧）：
@@ -562,6 +563,7 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
   输出 `<o>.sk2d.dat`（kx,ky,S）与 `<o>.sk.dat`（径向平均）。MXENE 面内盒子小、k 网格较粗。
 - `rdf2d`（CAT-ANI，`r:40:0:1.2 h:28:0:1.4 -kdim 2`）：二维对分布 g(R,H)，峰在
   R≈0.015、H≈0.475 nm（g≈34.5），即轴向接触为主。
+- `freevol`（`-ref MXE -dx 0.3`）：探针格点法；框架所在 z 区间分数≈0.4，其余≈1。
 - `rdf`（CAT 周围 ANI）：r<0.37 nm 为 0（排除体积），r≈0.46 nm 处第一配位峰 g≈4.0，
   之后振荡趋近 1；`rdfz` 输出 (r × z) 二维。
 - `orient`（CAT，`-pA1 0 -pA2 1 -pA3 2 -orient 1`）：P(angle) 对 36 个角度 bin

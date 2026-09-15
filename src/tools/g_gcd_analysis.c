@@ -113,6 +113,7 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "cluster") == 0) { *o = gcdOBS_CLUSTER; return 0; }
     if (strcmp(s, "sk")      == 0) { *o = gcdOBS_SK;      return 0; }
     if (strcmp(s, "rdf2d")   == 0) { *o = gcdOBS_RDF2D;   return 0; }
+    if (strcmp(s, "freevol") == 0) { *o = gcdOBS_FREEVOL; return 0; }
     return 1;
 }
 
@@ -595,6 +596,9 @@ int main(int argc, char *argv[])
     static real   epsilon  = 1.0;
     static real   kmax     = 3.0;
     static int    kdim     = 2;
+    static real   probe_r  = 0.0;
+    static real   probe_dx = 0.1;
+    static real   atom_r   = 0.15;
     static int    coords   = 0;
     static int    molmode  = 0;
     static int    atoms    = 0;
@@ -625,6 +629,12 @@ int main(int argc, char *argv[])
           "Maximum in-plane |k| for the structure factor (1/nm) [3]" },
         { "-kdim",    FALSE, etINT,  {&kdim},
           "Normal direction for the in-plane structure factor (0/1/2) [2]" },
+        { "-probe",   FALSE, etREAL, {&probe_r},
+          "Probe radius for free-volume sampling (nm) [0]" },
+        { "-dx",      FALSE, etREAL, {&probe_dx},
+          "Free-volume probe lattice spacing (nm) [0.1]" },
+        { "-ratom",   FALSE, etREAL, {&atom_r},
+          "Obstacle atom radius for free volume (nm) [0.15]" },
         { "-config",  FALSE, etSTR,  {&config},
           "Config file with region/out declarations [gcd_analysis.cfg]" },
         { "-cen",     FALSE, etINT,  {&com},
@@ -1128,6 +1138,14 @@ int main(int argc, char *argv[])
                           outs[i].name);
             }
         }
+        if (outs[i].obs == gcdOBS_FREEVOL)
+        {
+            if (outs[i].reduce != gcdRED_AVG)
+            {
+                gmx_fatal(FARGS, "freevol supports reduce=avg only (out '%s')",
+                          outs[i].name);
+            }
+        }
         if (outs[i].obs == gcdOBS_RDF)
         {
             need_pairs = 1;
@@ -1236,6 +1254,10 @@ int main(int argc, char *argv[])
                 sp *= outs[i].axis[d].nbin;
             }
             snew(outs[i].den, sp);
+        }
+        else if (outs[i].obs == gcdOBS_FREEVOL)
+        {
+            snew(outs[i].den, outs[i].grid.ncell);
         }
     }
 
@@ -1998,6 +2020,83 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            if (o->obs == gcdOBS_FREEVOL)
+            {
+                double Lx = fr.box[0][0], Ly = fr.box[1][1], Lz = fr.box[2][2];
+                int    nx = (int)(Lx/probe_dx);
+                int    ny = (int)(Ly/probe_dx);
+                int    nz = (int)(Lz/probe_dx);
+                int    ix, iy, iz, aa, k;
+                double rr  = atom_r + probe_r;
+                double rr2 = rr*rr;
+                if (nx < 1) nx = 1;
+                if (ny < 1) ny = 1;
+                if (nz < 1) nz = 1;
+                for (ix = 0; ix < nx; ix++)
+                {
+                    rvec p;
+                    p[0] = (ix + 0.5)*Lx/nx;
+                    for (iy = 0; iy < ny; iy++)
+                    {
+                        p[1] = (iy + 0.5)*Ly/ny;
+                        for (iz = 0; iz < nz; iz++)
+                        {
+                            int    isfree = 1;
+                            long   cell = 0;
+                            double coord[GCD_MAXDIM];
+                            int    d;
+                            p[2] = (iz + 0.5)*Lz/nz;
+                            if (!gcd_region_inside(reg, p))
+                            {
+                                continue;
+                            }
+                            for (aa = 0; aa < ob.natoms; aa++)
+                            {
+                                double d2 = 0.0;
+                                for (k = 0; k < 3; k++)
+                                {
+                                    double dv = p[k] - ob.x[aa][k];
+                                    double L  = fr.box[k][k];
+                                    if (L > 0.0)
+                                    {
+                                        while (dv >  0.5*L) dv -= L;
+                                        while (dv < -0.5*L) dv += L;
+                                    }
+                                    d2 += dv*dv;
+                                }
+                                if (d2 < rr2)
+                                {
+                                    isfree = 0;
+                                    break;
+                                }
+                            }
+                            if (o->ndim > 0)
+                            {
+                                double c3[3];
+                                gcd_coord_transform((gcd_coord_t)coords, p, center, axis, c3);
+                                for (d = 0; d < o->ndim; d++)
+                                {
+                                    int comp = gcd_axis_component((gcd_coord_t)coords,
+                                                                  o->axis[d].name);
+                                    coord[d] = c3[comp];
+                                }
+                                cell = gcd_grid_cell(&o->grid, coord);
+                                if (cell < 0)
+                                {
+                                    continue;
+                                }
+                            }
+                            o->den[cell] += 1.0;
+                            if (isfree)
+                            {
+                                gcd_grid_accum(&o->grid, cell, acc_index, 0, 1.0);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
             for (m = 0; m < ob.nmol; m++)
             {
                 rvec   xc;
@@ -2420,6 +2519,19 @@ int main(int argc, char *argv[])
                 }
             }
             label = "g(R,H)";
+            scale = 1.0;
+        }
+        else if (o->obs == gcdOBS_FREEVOL)
+        {
+            long cell;
+            for (cell = 0; cell < o->grid.ncell; cell++)
+            {
+                if (o->den[cell] > 0.0)
+                {
+                    o->grid.acc[cell*o->grid.ncomp] /= o->den[cell];
+                }
+            }
+            label = "free volume fraction";
             scale = 1.0;
         }
         else if (o->obs == gcdOBS_ORIENT)
