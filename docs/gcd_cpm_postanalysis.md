@@ -437,6 +437,31 @@ g_gcd_analysis_d -f run.trr -s run.tpr -n index.ndx \
   -config gcd_analysis.cfg -o out
 ```
 
+### P0 基线验证（2026-09-15）
+
+旧工具（`gmx_post/`）依赖写死的 `MSD_charge_para.dat`，不易复现；改用 **GROMACS 自带
+`g_density`/`g_rdf`** 作为独立参照，在同一轨迹（MXENE 10V_350K_7，前 100 帧）上对照。
+
+脚本：`cpm_scripts/p0_validate.sh` + `cpm_scripts/cmp_xvg.py`。
+
+```
+P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI ANI 0.495
+```
+
+结果：
+
+| 量 | 参照 | 最大绝对差 | 最大相对差 |
+|---|---|---|---|
+| ANI 数密度 | `g_density -dens number` | 0.0049 (1/nm³) | **0.33%** |
+| ANI–ANI RDF（原始索引对齐） | `g_rdf -rdf mol_com` | 0.182 | 1.24 |
+| ANI–ANI RDF（插值校正 bin 对齐后） | 同上 | **0.050** | 0.27 |
+
+- 数密度与 `g_density` 逐点吻合到 0.3%，验证了对象选择、分箱与体积归一化。
+- RDF 的残差主要来自 **bin 对齐约定**：`g_gcd_analysis`（与 `g_density` 一致）用
+  左边缘对齐并输出 bin 中心，`g_rdf` 用中心对齐；插值校正后峰值区残差降到 ~2–3%
+  （其余为对尖峰做线性插值的误差）。
+- 命令与产物见 `build/post_test/p0_work/`（build 不进仓库）。
+
 ### 待办（后续阶段）
 - P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
 - P2 续：其余观测量（efield/orient）与 reduction（msd 各向异性）；bond 物种截断矩阵、
