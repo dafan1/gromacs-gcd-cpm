@@ -10,7 +10,8 @@ def read_all(fn):
     nrec, ncol = struct.unpack("<ii", f.read(8))
     recid = struct.unpack("<%di" % nrec, f.read(4 * nrec))
     grp = struct.unpack("<%di" % nrec, f.read(4 * nrec))
-    hdr = 16 + 8 * nrec
+    pos = struct.unpack("<%df" % (3 * nrec), f.read(12 * nrec))
+    hdr = 16 + 20 * nrec
     recsize = 16 + 4 * nrec * ncol
     nbody = os.path.getsize(fn) - hdr
     nrecs = nbody // recsize

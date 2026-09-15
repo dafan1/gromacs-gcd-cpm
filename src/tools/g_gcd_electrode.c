@@ -53,6 +53,8 @@ int main(int argc, char *argv[])
     const char *dump = NULL;
     const char *oprefix = NULL;
     const char *reduce = "none";
+    const char *binspec = NULL;
+    int         gk = 0;
     int         maxlag = -1;
     int         i;
 
@@ -61,6 +63,7 @@ int main(int argc, char *argv[])
     char        magic[8];
     int         nrec, ncol;
     int        *recid = NULL, *grp = NULL;
+    float      *pos = NULL;
     long        nrec_file, hdr, recsize, ntime;
     gcd_erec_t *rec = NULL;
     int         npos = 0, nneg = 0;
@@ -72,6 +75,8 @@ int main(int argc, char *argv[])
         if (strcmp(argv[i], "-dump") == 0 && i + 1 < argc)      { dump = argv[++i]; }
         else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc)    { oprefix = argv[++i]; }
         else if (strcmp(argv[i], "-reduce") == 0 && i + 1 < argc) { reduce = argv[++i]; }
+        else if (strcmp(argv[i], "-bin") == 0 && i + 1 < argc)  { binspec = argv[++i]; }
+        else if (strcmp(argv[i], "-gk") == 0)                   { gk = 1; }
         else if (strcmp(argv[i], "-maxlag") == 0 && i + 1 < argc) { maxlag = atoi(argv[++i]); }
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)
         {
@@ -119,14 +124,16 @@ int main(int argc, char *argv[])
     }
     recid = (int *)malloc(sizeof(int)*nrec);
     grp   = (int *)malloc(sizeof(int)*nrec);
-    if (recid == NULL || grp == NULL)
+    pos   = (float *)malloc(sizeof(float)*3*nrec);
+    if (recid == NULL || grp == NULL || pos == NULL)
     {
         fprintf(stderr, "g_gcd_electrode: out of memory\n");
         fclose(fp);
         return 1;
     }
     if (fread(recid, sizeof(int), nrec, fp) != (size_t)nrec ||
-        fread(grp,   sizeof(int), nrec, fp) != (size_t)nrec)
+        fread(grp,   sizeof(int), nrec, fp) != (size_t)nrec ||
+        fread(pos,   sizeof(float), 3*nrec, fp) != (size_t)(3*nrec))
     {
         fprintf(stderr, "g_gcd_electrode: truncated record table in '%s'\n", fn);
         fclose(fp);
@@ -138,9 +145,37 @@ int main(int argc, char *argv[])
         else if (grp[i] < 0) nneg++;
     }
 
+    /* optional positional binning (-bin axis:nbin:low:up) */
+    int     baxis = -1, bnbin = 0;
+    double  blo = 0.0, bhi = 0.0;
+    double *binsum = NULL, *binsumpos = NULL, *binsumneg = NULL;
+    long   *bincount = NULL;
+    if (binspec != NULL)
+    {
+        char ax;
+        if (sscanf(binspec, "%c:%d:%lf:%lf", &ax, &bnbin, &blo, &bhi) != 4 || bnbin <= 0)
+        {
+            fprintf(stderr, "g_gcd_electrode: bad -bin '%s' (want axis:nbin:low:up)\n",
+                    binspec);
+            return 1;
+        }
+        if (ax == 'x')      baxis = 0;
+        else if (ax == 'y') baxis = 1;
+        else if (ax == 'z') baxis = 2;
+        else
+        {
+            fprintf(stderr, "g_gcd_electrode: -bin axis must be x/y/z\n");
+            return 1;
+        }
+        binsum    = (double *)calloc(bnbin, sizeof(double));
+        binsumpos = (double *)calloc(bnbin, sizeof(double));
+        binsumneg = (double *)calloc(bnbin, sizeof(double));
+        bincount  = (long *)calloc(bnbin, sizeof(long));
+    }
+
     fseek(fp, 0, SEEK_END);
     nrec_file = ftell(fp);
-    hdr       = 16 + 8L*nrec;
+    hdr       = 16 + 20L*nrec;
     recsize   = 16L + 4L*nrec*ncol;
     ntime     = (nrec_file - hdr)/recsize;
     if (ntime <= 0)
@@ -192,6 +227,27 @@ int main(int argc, char *argv[])
             if (grp[j] > 0)      { qp += q[j]; pp += phi[j]; np++; }
             else if (grp[j] < 0) { qn += q[j]; pn += phi[j]; nn++; }
         }
+        if (baxis >= 0)
+        {
+            for (j = 0; j < nrec; j++)
+            {
+                double c = pos[3*j + baxis];
+                int    b;
+                if (c < blo || c >= bhi)
+                {
+                    continue;
+                }
+                b = (int)((c - blo)*bnbin/(bhi - blo));
+                if (b < 0 || b >= bnbin)
+                {
+                    continue;
+                }
+                binsum[b] += q[j];
+                if (grp[j] > 0)      { binsumpos[b] += q[j]; }
+                else if (grp[j] < 0) { binsumneg[b] += q[j]; }
+                bincount[b]++;
+            }
+        }
         rec[i].qpos   = qp;
         rec[i].qneg   = qn;
         rec[i].phipos = (np > 0) ? pp/np : 0.0;
@@ -227,11 +283,19 @@ int main(int argc, char *argv[])
         int    ml = (maxlag > 0) ? maxlag : (int)(ntime/2);
         int    lag;
         double dtr = (ntime > 1) ? dt[1] : 1.0;
+        double accp = 0.0, accn = 0.0, acct = 0.0;
         if (ml < 1) ml = 1;
         fprintf(fo, "# g_gcd_electrode v1\n");
         fprintf(fo, "# value: current autocorrelation (e/ps)^2\n");
         fprintf(fo, "# groups: pos=%d neg=%d\n", npos, nneg);
-        fprintf(fo, "# lag(ps) C_pos C_neg C_tot\n");
+        if (gk)
+        {
+            fprintf(fo, "# lag(ps) C_pos C_neg C_tot intC_pos intC_neg intC_tot\n");
+        }
+        else
+        {
+            fprintf(fo, "# lag(ps) C_pos C_neg C_tot\n");
+        }
         for (lag = 0; lag < ml; lag++)
         {
             int    navail = (int)ntime - lag;
@@ -246,7 +310,20 @@ int main(int argc, char *argv[])
                 ct += (a + c)*(b + d);
             }
             if (navail > 0) { cp /= navail; cn /= navail; ct /= navail; }
-            fprintf(fo, "%.6g %.10g %.10g %.10g\n", lag*dtr, cp, cn, ct);
+            if (gk)
+            {
+                /* running Green-Kubo integral (conductivity prefactor applied
+                 * externally): int = sum C(lag) * dt */
+                accp += cp*dtr;
+                accn += cn*dtr;
+                acct += ct*dtr;
+                fprintf(fo, "%.6g %.10g %.10g %.10g %.10g %.10g %.10g\n",
+                        lag*dtr, cp, cn, ct, accp, accn, acct);
+            }
+            else
+            {
+                fprintf(fo, "%.6g %.10g %.10g %.10g\n", lag*dtr, cp, cn, ct);
+            }
         }
     }
     else
@@ -264,6 +341,36 @@ int main(int argc, char *argv[])
         }
     }
     fclose(fo);
+
+    if (baxis >= 0)
+    {
+        char   bfn[1200];
+        int    b;
+        double dbin = (bhi - blo)/bnbin;
+        FILE  *fb;
+        snprintf(bfn, sizeof(bfn), "%s.bins.dat", oprefix);
+        fb = fopen(bfn, "w");
+        if (fb == NULL)
+        {
+            fprintf(stderr, "g_gcd_electrode: cannot write '%s'\n", bfn);
+            return 1;
+        }
+        fprintf(fb, "# g_gcd_electrode bins (time-averaged electrode charge vs position)\n");
+        fprintf(fb, "# axis: %c  nbin: %d  range: %g %g\n",
+                "xyz"[baxis], bnbin, blo, bhi);
+        fprintf(fb, "# coord(nm) nsite meanQ(e) meanQpos(e) meanQneg(e)\n");
+        for (b = 0; b < bnbin; b++)
+        {
+            double coord = blo + (b + 0.5)*dbin;
+            double mq = (ntime > 0) ? binsum[b]/ntime : 0.0;
+            double mp = (ntime > 0) ? binsumpos[b]/ntime : 0.0;
+            double mn = (ntime > 0) ? binsumneg[b]/ntime : 0.0;
+            fprintf(fb, "%.6g %ld %.10g %.10g %.10g\n",
+                    coord, bincount[b], mq, mp, mn);
+        }
+        fclose(fb);
+        printf("g_gcd_electrode: wrote %s\n", bfn);
+    }
 
     snprintf(mfn, sizeof(mfn), "%s.dat.meta", oprefix);
     fo = fopen(mfn, "w");

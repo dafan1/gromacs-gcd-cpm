@@ -24,7 +24,7 @@ static const char GCD_DUMP_MAGIC[8] = { 'G','C','D','D','U','M','P','1' };
 
 void gcd_dump_write(const char *prefix, long long step, double time,
                     int nrec, const int *recid, const int *grp,
-                    const real *q, const real *phi)
+                    const real *pos, const real *q, const real *phi)
 {
     char   fn[1024];
     FILE  *fp;
@@ -75,6 +75,11 @@ void gcd_dump_write(const char *prefix, long long step, double time,
         {
             int gg = (grp != NULL) ? grp[i] : 0;
             fwrite(&gg, sizeof(int), 1, fp);
+        }
+        for (i = 0; i < 3*nrec; i++)
+        {
+            float pf = (pos != NULL) ? (float)pos[i] : 0.0f;
+            fwrite(&pf, sizeof(float), 1, fp);
         }
     }
 

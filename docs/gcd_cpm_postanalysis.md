@@ -354,13 +354,18 @@ record:  int64 step; double time(ps); float q[nrec](e); float phi[nrec](V)
 纯 C 读取器，不依赖 GROMACS 分析库：
 
 ```
-g_gcd_electrode -dump <prefix> [-o <outprefix>] [-reduce none|acf] [-maxlag N]
+g_gcd_electrode -dump <prefix> [-o <outprefix>] [-reduce none|acf] [-gk]
+                [-bin <axis>:<nbin>:<low>:<up>] [-maxlag N]
 ```
 
 - 读 `<prefix>.dump`，按 header 里的 `grp`（±1）分成正/负电极。
 - 逐记录汇总：总电荷 `Q±(t)`、平均电位 `phi±(t)`；电流 `I± = dQ±/dt`。
 - `reduce=none`：输出 `step time Q_pos Q_neg I_pos I_neg phi_pos phi_neg`。
-- `reduce=acf`：输出电流自相关 `lag C_pos C_neg C_tot`（`C(lag)=<I(t)I(t+lag)>`）。
+- `reduce=acf`：输出电流自相关 `lag C_pos C_neg C_tot`；加 `-gk` 再输出
+  Green–Kubo 累积积分 `intC_pos intC_neg intC_tot`（= Σ C(lag)·dt，电导前因子由用户施加）。
+- `-bin axis:nbin:low:up`（axis=x/y/z）：按电极站点位置分 bin，另写
+  `<o>.bins.dat`（`coord nsite meanQ meanQpos meanQneg`），即电极表面电荷分布 σ(coord)，
+  可与 `g_gcd_analysis` 的离子密度剖面对照。
 - 附带 `<outprefix>.dat.meta`。
 
 验证（`build/cpm_smoke`，100 步）：`Q_pos≈−Q_neg≈1.4 e`，`I_pos≈−I_neg`，
@@ -539,9 +544,10 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 
 - 新增 `-cpmdump <prefix>`：`include/gcd_cpm_dump.h` + `src/mdlib/gcd_cpm_dump.c`，
   在 `pme.c` 的 `bCalcQ` 电荷求解后由 master 写 `<prefix>.dump`
-  （header: magic/nrec/ncol/recid/grp；record: step/time/q/phi）。
+  （header: magic/nrec/ncol/recid/grp/pos；record: step/time/q/phi）。
 - 分析器 `g_gcd_electrode`（`src/tools/g_gcd_electrode.c`）：读 dump，按正/负电极分组，
-  输出电荷/电流/电位时间序列（`none`）或电流自相关（`acf`）。
+  输出电荷/电流/电位时间序列（`none`）或电流自相关（`acf`）；`-gk` 给 Green–Kubo 积分；
+  `-bin axis:nbin:low:up` 给按位置分 bin 的电极电荷分布。
 - 读取/比对脚本：`cpm_scripts/read_dump.py`、`cpm_scripts/cmp_dump.py`。
 - 验证：dump 电荷与 `out_charge.txt` 逐位一致；单/多 rank step-0 一致；续跑追加正常；
   分析器在 100 步 smoke 上给出自洽的 `Q_pos≈−Q_neg`、`C_tot≈0`。

@@ -5444,7 +5444,7 @@ int gmx_pme_do(gmx_pme_t pme,
 			               (long long)gcd_current_step,
 			               (double)gcd_current_step*gcd_dt,
 			               NUserSelectGrid, UserElectrodeID, dumpgrp,
-			               Qglob, potElectrodeOut);
+			               UserSelectPosition, Qglob, potElectrodeOut);
 		}
 
         // printf("Calculating average electrode potential...\n");
