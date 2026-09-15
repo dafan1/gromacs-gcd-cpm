@@ -21,6 +21,11 @@
 char *gcd_dump_file = NULL;
 char *gcd_griddump_file = NULL;
 
+/* Dump intervals in MD steps (mdrun options -cpmdumpnst / -cpmdumpgridnst).
+ * 0 or 1 means every charge solve. */
+int gcd_dump_nst = 0;
+int gcd_griddump_nst = 0;
+
 static const char GCD_DUMP_MAGIC[8] = { 'G','C','D','D','U','M','P','1' };
 static const char GCD_GRID_MAGIC[8] = { 'G','C','D','G','R','I','D','1' };
 

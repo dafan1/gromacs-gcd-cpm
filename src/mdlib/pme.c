@@ -5420,7 +5420,8 @@ int gmx_pme_do(gmx_pme_t pme,
 		/* [dump] Optional raw electrode dump (per-site charge + potential),
 		 * written by the master rank only and read offline by
 		 * g_gcd_electrode.  Enabled with the mdrun option -cpmdump. */
-		if (gcd_dump_file != NULL && gcd_dump_file[0] != '\0' && MASTER(cr))
+		if (gcd_dump_file != NULL && gcd_dump_file[0] != '\0' && MASTER(cr)
+		    && (gcd_dump_nst <= 1 || (gcd_current_step % gcd_dump_nst) == 0))
 		{
 			static GMX_GCD_THREAD_LOCAL int *dumpgrp = NULL;
 			int di;
@@ -5451,7 +5452,8 @@ int gmx_pme_do(gmx_pme_t pme,
 		 * grid is rank-local: single rank writes <prefix>.grid, while under
 		 * DD every rank writes its local grid to <prefix>.r<rank> for the
 		 * reader to stitch (offsets are in the header). */
-		if (gcd_griddump_file != NULL && gcd_griddump_file[0] != '\0')
+		if (gcd_griddump_file != NULL && gcd_griddump_file[0] != '\0'
+		    && (gcd_griddump_nst <= 1 || (gcd_current_step % gcd_griddump_nst) == 0))
 		{
 			double bx[9];
 			int    bi, bj;

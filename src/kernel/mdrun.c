@@ -482,6 +482,8 @@ int cmain(int argc, char *argv[])
     extern char *gcd_restart_file;
     extern char *gcd_dump_file;
     extern char *gcd_griddump_file;
+    extern int   gcd_dump_nst;
+    extern int   gcd_griddump_nst;
 
     t_pargs       pa[] = {
 
@@ -590,7 +592,11 @@ int cmain(int argc, char *argv[])
         { "-cpmdump", FALSE, etSTR, {&gcd_dump_file},
           "GCD/CPM raw electrode dump prefix (<prefix>.dump); empty disables it" },
         { "-cpmdumpgrid", FALSE, etSTR, {&gcd_griddump_file},
-          "GCD/CPM bulk potential grid dump prefix (<prefix>.grid, large); empty disables it" }
+          "GCD/CPM bulk potential grid dump prefix (<prefix>.grid, large); empty disables it" },
+        { "-cpmdumpnst", FALSE, etINT, {&gcd_dump_nst},
+          "GCD/CPM electrode dump interval in steps (0 = every charge solve)" },
+        { "-cpmdumpgridnst", FALSE, etINT, {&gcd_griddump_nst},
+          "GCD/CPM grid dump interval in steps (0 = every charge solve)" }
     };
     gmx_edsam_t   ed;
     unsigned long Flags, PCA_Flags;

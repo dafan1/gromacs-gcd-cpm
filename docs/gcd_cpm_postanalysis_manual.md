@@ -284,6 +284,8 @@ Special observables write their own file names (`<o>.clusters.dat`,
 |---|---|---|
 | `-cpmdump <prefix>` | off | Write `<prefix>.dump`: per electrode record, charge + potential (+ position, polarity) at every charge-solve step |
 | `-cpmdumpgrid <prefix>` | off | Write the PME potential grid: `<prefix>.grid` (single rank) or `<prefix>.r<rank>.grid` (DD) |
+| `-cpmdumpnst <n>` | 0 | Electrode-dump interval in steps (0/1 = every charge solve) |
+| `-cpmdumpgridnst <n>` | 0 | Grid-dump interval in steps (0/1 = every charge solve) |
 
 The dump layout (little-endian):
 

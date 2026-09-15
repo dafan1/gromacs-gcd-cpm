@@ -39,6 +39,11 @@ extern char *gcd_dump_file;
  * (-cpmdumpgrid); NULL or "" disables it. */
 extern char *gcd_griddump_file;
 
+/* Dump intervals in MD steps (-cpmdumpnst / -cpmdumpgridnst).  0 or 1 means
+ * "every charge solve"; a value N > 1 writes only when step % N == 0. */
+extern int gcd_dump_nst;
+extern int gcd_griddump_nst;
+
 /* Append one record.  Opens/creates the file, writes the header when needed,
  * appends the record and closes the file.  Only the master rank should call
  * this.  nrec/recid/grp/pos are used for the header only (pos has 3*nrec
