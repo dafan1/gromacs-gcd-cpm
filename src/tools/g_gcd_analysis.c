@@ -77,6 +77,9 @@ typedef struct {
     signed char  *sstate;   /* [nshell*nmol*s_alloc] */
     int          *sbin;     /* [nmol*s_alloc] spatial cell or -1 */
     int           s_alloc;  /* frames allocated */
+    /* msd state (reduce=msd) */
+    double       *mtraj;    /* [nmol*3*s_alloc] unwrapped centers */
+    int          *mbin;     /* [nmol*s_alloc] spatial cell or -1 */
 } gcd_outdef_t;
 
 static int parse_obs(const char *s, gcd_obs_t *o)
@@ -89,6 +92,7 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "current") == 0) { *o = gcdOBS_CURRENT; return 0; }
     if (strcmp(s, "cn")      == 0) { *o = gcdOBS_CN;      return 0; }
     if (strcmp(s, "bond")    == 0) { *o = gcdOBS_BOND;    return 0; }
+    if (strcmp(s, "pos")     == 0) { *o = gcdOBS_POS;     return 0; }
     return 1;
 }
 
@@ -103,6 +107,7 @@ static int parse_reduce(const char *s, gcd_reduce_t *r)
     if (strcmp(s, "none") == 0) { *r = gcdRED_NONE; return 0; }
     if (strcmp(s, "acf")  == 0) { *r = gcdRED_ACF;  return 0; }
     if (strcmp(s, "survival") == 0) { *r = gcdRED_SURVIVAL; return 0; }
+    if (strcmp(s, "msd")  == 0) { *r = gcdRED_MSD;  return 0; }
     return 1;
 }
 
@@ -261,18 +266,18 @@ static void gcd_survival_from_state(const gcd_outdef_t *o, gcd_grid_t *dst,
         {
             for (m = 0; m < nmol; m++)
             {
-                int cell = o->sbin[m*o->s_alloc + t];
+                int cell = o->sbin[t*nmol + m];
                 if (cell < 0)
                 {
                     continue;
                 }
                 for (s = 0; s < nsh; s++)
                 {
-                    if (o->sstate[((long)s*nmol + m)*o->s_alloc + t])
+                    if (o->sstate[(t*nsh + s)*nmol + m])
                     {
                         long idx = (long)cell*nsh + s;
                         den[idx] += 1.0;
-                        if (o->sstate[((long)s*nmol + m)*o->s_alloc + (t + lag)])
+                        if (o->sstate[((t + lag)*nsh + s)*nmol + m])
                         {
                             num[idx] += 1.0;
                         }
@@ -287,6 +292,74 @@ static void gcd_survival_from_state(const gcd_outdef_t *o, gcd_grid_t *dst,
         }
     }
     sfree(num);
+    sfree(den);
+}
+
+/* Compute the mean square displacement <|r(t+lag)-r(t)|^2> per spatial cell
+ * from the stored unwrapped center trajectories. */
+static void gcd_msd_from_traj(const gcd_outdef_t *o, gcd_grid_t *dst,
+                              int ntime, int nmol, double dt)
+{
+    int        maxlag = ntime/2;
+    long       spcell = o->grid.ncell;
+    gcd_axis_t ax[GCD_MAXDIM + 1];
+    int        d, lag, t, m, k;
+    long       bin;
+    double    *sum = NULL, *den = NULL;
+
+    if (maxlag < 1)
+    {
+        maxlag = 1;
+    }
+    memset(ax, 0, sizeof(ax));
+    strncpy(ax[0].name, "lag", GCD_NAMELEN - 1);
+    ax[0].nbin = maxlag;
+    ax[0].low  = 0.0;
+    ax[0].up   = maxlag*dt;
+    for (d = 0; d < o->grid.ndim; d++)
+    {
+        ax[d + 1] = o->grid.axis[d];
+    }
+    gcd_grid_init(dst, o->grid.ndim + 1, ax, 0, 1, 1);
+    dst->nsample = ntime;
+
+    snew(sum, spcell);
+    snew(den, spcell);
+    for (lag = 0; lag < maxlag; lag++)
+    {
+        int navail = ntime - lag;
+        for (bin = 0; bin < spcell; bin++)
+        {
+            sum[bin] = 0.0;
+            den[bin] = 0.0;
+        }
+        for (t = 0; t < navail; t++)
+        {
+            for (m = 0; m < nmol; m++)
+            {
+                int    cell = o->mbin[t*nmol + m];
+                double d2 = 0.0;
+                if (cell < 0)
+                {
+                    continue;
+                }
+                for (k = 0; k < 3; k++)
+                {
+                    double a = o->mtraj[((long)t*nmol + m)*3 + k];
+                    double b = o->mtraj[((long)(t + lag)*nmol + m)*3 + k];
+                    d2 += (b - a)*(b - a);
+                }
+                sum[cell] += d2;
+                den[cell] += 1.0;
+            }
+        }
+        for (bin = 0; bin < spcell; bin++)
+        {
+            dst->acc[(long)lag*spcell + bin] =
+                (den[bin] > 0.0) ? sum[bin]/den[bin] : 0.0;
+        }
+    }
+    sfree(sum);
     sfree(den);
 }
 
@@ -676,6 +749,11 @@ int main(int argc, char *argv[])
             gmx_fatal(FARGS, "reduce=survival currently supports bond only (out '%s')",
                       outs[i].name);
         }
+        if (outs[i].reduce == gcdRED_MSD && outs[i].obs != gcdOBS_POS)
+        {
+            gmx_fatal(FARGS, "reduce=msd requires observable 'pos' (out '%s')",
+                      outs[i].name);
+        }
     }
     if (need_pairs)
     {
@@ -776,10 +854,10 @@ int main(int argc, char *argv[])
                     {
                         na *= 2;
                     }
-                    if (o->sstate != NULL) sfree(o->sstate);
-                    if (o->sbin != NULL)   sfree(o->sbin);
-                    snew(o->sstate, (long)o->nshell*ob.nmol*na);
-                    snew(o->sbin,   (long)ob.nmol*na);
+                    /* time-major layout: growing only appends, so realloc
+                     * preserves the frames stored so far */
+                    srenew(o->sstate, (long)na*o->nshell*ob.nmol);
+                    srenew(o->sbin,   (long)na*ob.nmol);
                     o->s_alloc = na;
                 }
                 for (m = 0; m < ob.nmol; m++)
@@ -816,11 +894,79 @@ int main(int argc, char *argv[])
                             cell = 0;
                         }
                     }
-                    o->sbin[m*o->s_alloc + acc_index] = (int)cell;
+                    o->sbin[acc_index*ob.nmol + m] = (int)cell;
                     for (s = 0; s < o->nshell; s++)
                     {
-                        o->sstate[((long)s*ob.nmol + m)*o->s_alloc + acc_index] =
+                        o->sstate[(acc_index*o->nshell + s)*ob.nmol + m] =
                             (shellcount[(long)s*ob.nmol + m] > 0) ? 1 : 0;
+                    }
+                }
+                continue;
+            }
+
+            if (o->reduce == gcdRED_MSD)
+            {
+                if (acc_index + 1 > o->s_alloc)
+                {
+                    int na = (o->s_alloc > 0) ? o->s_alloc : 64;
+                    while (na < acc_index + 1)
+                    {
+                        na *= 2;
+                    }
+                    srenew(o->mtraj, (long)na*ob.nmol*3);
+                    srenew(o->mbin,  (long)na*ob.nmol);
+                    o->s_alloc = na;
+                }
+                for (m = 0; m < ob.nmol; m++)
+                {
+                    rvec   xc;
+                    double coord[GCD_MAXDIM];
+                    long   cell = -1;
+                    int    d, k;
+                    for (k = 0; k < 3; k++)
+                    {
+                        xc[k] = ob.cen[m][k];
+                    }
+                    if (wrap)
+                    {
+                        wrap_into_box(xc, fr.box);
+                    }
+                    if (gcd_region_inside(reg, xc))
+                    {
+                        if (o->ndim > 0)
+                        {
+                            double c3[3];
+                            gcd_coord_transform((gcd_coord_t)coords, xc,
+                                                center, axis, c3);
+                            for (d = 0; d < o->ndim; d++)
+                            {
+                                int comp = gcd_axis_component((gcd_coord_t)coords,
+                                                              o->axis[d].name);
+                                coord[d] = c3[comp];
+                            }
+                            cell = gcd_grid_cell(&o->grid, coord);
+                        }
+                        else
+                        {
+                            cell = 0;
+                        }
+                    }
+                    o->mbin[acc_index*ob.nmol + m] = (int)cell;
+                    for (k = 0; k < 3; k++)
+                    {
+                        double v = ob.cen[m][k];
+                        if (acc_index > 0)
+                        {
+                            double prev = o->mtraj[((long)(acc_index - 1)*ob.nmol
+                                                    + m)*3 + k];
+                            double L = fr.box[k][k];
+                            if (L > 0.0)
+                            {
+                                while (v - prev >  0.5*L) v -= L;
+                                while (v - prev < -0.5*L) v += L;
+                            }
+                        }
+                        o->mtraj[((long)acc_index*ob.nmol + m)*3 + k] = v;
                     }
                 }
                 continue;
@@ -991,6 +1137,21 @@ int main(int argc, char *argv[])
             continue;
         }
 
+        if (o->reduce == gcdRED_MSD)
+        {
+            gcd_grid_t dst;
+            double     dt = (acc_index > 1 && ftimes != NULL)
+                            ? ftimes[1] - ftimes[0] : 1.0;
+            gcd_msd_from_traj(o, &dst, acc_index, ob.nmol, dt);
+            if (gcd_grid_write(&dst, outfn, "MSD (nm^2)", NULL, 1.0, note) != 0)
+            {
+                gmx_fatal(FARGS, "cannot write %s", outfn);
+            }
+            fprintf(stderr, "wrote %s\n", outfn);
+            gcd_grid_free(&dst);
+            continue;
+        }
+
         switch (o->obs)
         {
             case gcdOBS_CHARGE:  label = "charge (e)";          break;
@@ -1088,6 +1249,14 @@ int main(int argc, char *argv[])
         if (outs[i].sbin != NULL)
         {
             sfree(outs[i].sbin);
+        }
+        if (outs[i].mtraj != NULL)
+        {
+            sfree(outs[i].mtraj);
+        }
+        if (outs[i].mbin != NULL)
+        {
+            sfree(outs[i].mbin);
         }
     }
     for (i = 0; i < nregion; i++)

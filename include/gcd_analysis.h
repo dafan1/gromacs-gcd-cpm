@@ -69,14 +69,16 @@ typedef enum {
     gcdOBS_DIPOLE,       /* molecular dipole q*(r-rcom), vector */
     gcdOBS_CURRENT,      /* charge-weighted velocity q*v, vector */
     gcdOBS_CN,           /* coordination number to -sel, scalar */
-    gcdOBS_BOND          /* association fraction to -sel, scalar */
+    gcdOBS_BOND,         /* association fraction to -sel, scalar */
+    gcdOBS_POS           /* molecule position (used by reduce=msd) */
 } gcd_obs_t;
 
 typedef enum {
     gcdRED_AVG = 0,      /* average over frames            */
     gcdRED_NONE,         /* keep the frame (time) axis     */
     gcdRED_ACF,          /* autocorrelation vs lag         */
-    gcdRED_SURVIVAL      /* pair survival probability vs lag */
+    gcdRED_SURVIVAL,     /* pair survival probability vs lag */
+    gcdRED_MSD           /* mean square displacement vs lag */
 } gcd_reduce_t;
 
 /* ------------------------------------------------------------------ */

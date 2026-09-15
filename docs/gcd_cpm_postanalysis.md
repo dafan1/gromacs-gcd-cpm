@@ -393,6 +393,7 @@ mdrun_d -s run -deffnm run -ntmpi 4 \
 | 多分量输出（`ncomp`，`.dat`/`.meta` 带 component 标签） | ✅ |
 | reduction `acf`（自相关 vs lag，逐 cell，输出加 lag 轴） | ✅ |
 | reduction `survival`（离子对存活概率 vs lag，逐 cell/壳） | ✅ |
+| reduction `msd`（均方位移 vs lag，逐 cell，观测 `pos`） | ✅ |
 
 验证（MXENE 10V_350K_7，前 3 帧）：
 - `-ref CAT` / `-ref ANI` 正确选出 772 个粗粒离子（CAT 为 3 bead，ANI 为 1 bead）。
@@ -405,8 +406,13 @@ mdrun_d -s run -deffnm run -ntmpi 4 \
   CIP=0、SIP=1、AGG=1（与配位数一致）。
 - `current` 的 `reduce=acf`（400 帧）：总电流 ACF 从 C(0)=30.08 衰减到负值（−3.38），
   符合电流自相关的反散射行为；逐 z-bin 的 ACF 输出为 (lag × z) 二维。
-- `bond` 的 `reduce=survival`（400 帧，CIP/SIP 壳）：SIP 存活概率从 1 衰减到 0，
-  输出为 (lag × z × 壳) 多维；无 CIP 对时 S≡0。
+- `bond` 的 `reduce=survival`（400 帧，CIP/SIP 壳）：SIP 存活概率 ≈1（离子液体中离子对在
+  1 ps 内基本不解离），输出为 (lag × z × 壳) 多维；无 CIP 对时 S≡0。
+- `pos` 的 `reduce=msd`（400 帧）：逐 z-bin 的 MSD 从 0 增长到 ~0.01 nm²（1 ps），
+  符合受限离子液体的量级。
+
+修复：`survival`/`msd` 的状态数组扩容原用 `sfree`+`snew`（会清空已存数据），已改为
+`srenew` + 时间优先布局，扩容只追加、保留已存帧。
 
 编译：`cd build && make g_gcd_analysis -j8` → `build/src/tools/g_gcd_analysis_d`。
 
