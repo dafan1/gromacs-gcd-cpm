@@ -158,6 +158,7 @@ static int parse_reduce(const char *s, gcd_reduce_t *r)
     if (strcmp(s, "msd")  == 0) { *r = gcdRED_MSD;  return 0; }
     if (strcmp(s, "vacf") == 0) { *r = gcdRED_VACF; return 0; }
     if (strcmp(s, "ngp")  == 0) { *r = gcdRED_NGP;  return 0; }
+    if (strcmp(s, "vanhove") == 0) { *r = gcdRED_VANHOVE; return 0; }
     return 1;
 }
 
@@ -639,6 +640,79 @@ static void gcd_set_lagvals(gcd_grid_t *g, const double *ftimes, int ntime, doub
     g->nlagvals = ml;
 }
 
+/* Van Hove self-correlation G_s(r, lag): histogram of the displacement
+ * magnitude at a fixed lag, per spatial cell, normalised by the number of
+ * samples and the bin width.  The radial axis is the first output axis. */
+static void gcd_vanhove_from_traj(const gcd_outdef_t *o, gcd_grid_t *dst,
+                                  int ntime, int nmol, int lag, double dt)
+{
+    long   sp_n = 1;
+    int    d, t, m, k;
+    long   rb, spc;
+    double rlo = o->axis[0].low;
+    double rhi = o->axis[0].up;
+    int    nr  = o->axis[0].nbin;
+    double dr  = (rhi - rlo)/nr;
+    double *den = NULL;
+
+    if (lag < 1)
+    {
+        lag = ntime/2;
+    }
+    if (lag < 1)  lag = 1;
+    if (lag >= ntime) lag = ntime - 1;
+    for (d = 1; d < o->ndim; d++)
+    {
+        sp_n *= o->axis[d].nbin;
+    }
+
+    gcd_grid_init(dst, o->ndim, o->axis, 0, 1, 1);
+    dst->nsample = ntime;
+
+    snew(den, sp_n);
+    for (t = 0; t + lag < ntime; t++)
+    {
+        for (m = 0; m < nmol; m++)
+        {
+            long   spcell = o->mbin[t*nmol + m];
+            double r2 = 0.0, r;
+            if (spcell < 0)
+            {
+                continue;
+            }
+            for (k = 0; k < 3; k++)
+            {
+                double a = o->mtraj[((long)t*nmol + m)*3 + k];
+                double b = o->mtraj[((long)(t + lag)*nmol + m)*3 + k];
+                double dv = b - a;
+                r2 += dv*dv;
+            }
+            r = sqrt(r2);
+            den[spcell] += 1.0;
+            if (r < rlo || r >= rhi)
+            {
+                continue;
+            }
+            rb = (long)((r - rlo)/dr);
+            if (rb >= 0 && rb < nr)
+            {
+                dst->acc[rb*sp_n + spcell] += 1.0;
+            }
+        }
+    }
+    for (rb = 0; rb < nr; rb++)
+    {
+        for (spc = 0; spc < sp_n; spc++)
+        {
+            if (den[spc] > 0.0 && dr > 0.0)
+            {
+                dst->acc[rb*sp_n + spc] /= (den[spc]*dr);
+            }
+        }
+    }
+    sfree(den);
+}
+
 int main(int argc, char *argv[])
 {
     const char *desc[] = {
@@ -671,6 +745,7 @@ int main(int argc, char *argv[])
     static int    dipole_ref = 0;
     static rvec   dipole_origin = {0.0, 0.0, 0.0};
     static int    current_mode = 0;
+    static int    vlag     = -1;
     static int    coords   = 0;
     static int    molmode  = 0;
     static int    atoms    = 0;
@@ -768,7 +843,9 @@ int main(int argc, char *argv[])
         { "-dipole-origin", FALSE, etRVEC, {dipole_origin},
           "Reference point for -dipole-ref 2 [0 0 0]" },
         { "-current-mode", FALSE, etINT, {&current_mode},
-          "Current: 0 atomwise sum q*v, 1 molecular Q_mol*v_com [0]" }
+          "Current: 0 atomwise sum q*v, 1 molecular Q_mol*v_com [0]" },
+        { "-vlag", FALSE, etINT, {&vlag},
+          "Lag (frames) for reduce=vanhove [-1 = ntime/2]" }
     };
 
     t_filenm fnm[] = {
@@ -1271,6 +1348,20 @@ int main(int argc, char *argv[])
             }
             outs[i].ncomp = 3;   /* r2, r4, alpha2 */
         }
+        if (outs[i].reduce == gcdRED_VANHOVE)
+        {
+            if (outs[i].obs != gcdOBS_POS)
+            {
+                gmx_fatal(FARGS, "reduce=vanhove requires observable 'pos' (out '%s')",
+                          outs[i].name);
+            }
+            if (outs[i].ndim < 1 || outs[i].axis[0].name[0] != 'r')
+            {
+                gmx_fatal(FARGS,
+                          "reduce=vanhove needs the radial axis first, e.g. r:100:0:1 (out '%s')",
+                          outs[i].name);
+            }
+        }
         if (outs[i].obs == gcdOBS_ENERGY)
         {
             need_pairs = 1;
@@ -1743,7 +1834,8 @@ int main(int argc, char *argv[])
                 continue;
             }
 
-            if (o->reduce == gcdRED_MSD || o->reduce == gcdRED_NGP)
+            if (o->reduce == gcdRED_MSD || o->reduce == gcdRED_NGP ||
+                o->reduce == gcdRED_VANHOVE)
             {
                 if (acc_index + 1 > o->s_alloc)
                 {
@@ -2893,6 +2985,22 @@ int main(int argc, char *argv[])
             gcd_ngp_from_traj(o, &dst, acc_index, ob.nmol, dt);
             gcd_set_lagvals(&dst, ftimes, acc_index, dt);
             if (gcd_grid_write(&dst, outfn, "non-Gaussian", clab2, 1.0, note) != 0)
+            {
+                gmx_fatal(FARGS, "cannot write %s", outfn);
+            }
+            fprintf(stderr, "wrote %s\n", outfn);
+            gcd_grid_free(&dst);
+            continue;
+        }
+
+        if (o->reduce == gcdRED_VANHOVE)
+        {
+            gcd_grid_t dst;
+            double     dt = (acc_index > 1 && ftimes != NULL)
+                            ? ftimes[1] - ftimes[0] : 1.0;
+            int        L  = (vlag > 0) ? vlag : acc_index/2;
+            gcd_vanhove_from_traj(o, &dst, acc_index, ob.nmol, L, dt);
+            if (gcd_grid_write(&dst, outfn, "van Hove G_s(r)", NULL, 1.0, note) != 0)
             {
                 gmx_fatal(FARGS, "cannot write %s", outfn);
             }

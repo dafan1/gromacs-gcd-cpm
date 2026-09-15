@@ -243,6 +243,7 @@ The `reduce` token selects how the per-frame data is combined.
 | `survival` | `bond` | Pair survival probability per cell and shell |
 | `msd` | `pos` | Mean-square displacement per cell |
 | `ngp` | `pos` | `<r²>`, `<r⁴>` and `α₂ = 3<r⁴>/(5<r²>²)−1` per cell |
+| `vanhove` | `pos` | Van Hove self-correlation `G_s(r)` at lag `-vlag` (radial axis first) |
 
 `acf`, `vacf`, `survival`, `msd` and `ngp` add a leading **lag** axis to the
 output; the lag time is `dt` (from the first two frames) times the lag index.

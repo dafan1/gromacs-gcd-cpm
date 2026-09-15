@@ -95,7 +95,8 @@ typedef enum {
     gcdRED_SURVIVAL,     /* pair survival probability vs lag */
     gcdRED_MSD,          /* mean square displacement vs lag */
     gcdRED_VACF,         /* per-molecule velocity autocorrelation vs lag */
-    gcdRED_NGP           /* non-Gaussian parameter vs lag (needs obs=pos) */
+    gcdRED_NGP,          /* non-Gaussian parameter vs lag (needs obs=pos) */
+    gcdRED_VANHOVE       /* van Hove self-correlation at a fixed lag */
 } gcd_reduce_t;
 
 /* ------------------------------------------------------------------ */
@@ -224,6 +225,8 @@ void gcd_grid_free(gcd_grid_t *g);
 /* Returns the flat cell index, or -1 if the coordinate is outside. */
 long gcd_grid_cell(const gcd_grid_t *g, const double coord[GCD_MAXDIM]);
 void gcd_grid_accum(gcd_grid_t *g, long cell, int itime, int comp, double val);
+/* Thread-safe accumulation (OpenMP atomic) for frame-averaged grids. */
+void gcd_grid_accum_atomic(gcd_grid_t *g, long cell, int itime, int comp, double val);
 void gcd_grid_nextframe(gcd_grid_t *g);
 
 /* Write a grid to a self-describing text file (+ companion .meta).
