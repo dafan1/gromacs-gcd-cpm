@@ -394,6 +394,7 @@ mdrun_d -s run -deffnm run -ntmpi 4 \
 | reduction `acf`（自相关 vs lag，逐 cell，输出加 lag 轴） | ✅ |
 | reduction `survival`（离子对存活概率 vs lag，逐 cell/壳） | ✅ |
 | reduction `msd`（均方位移 vs lag，逐 cell，观测 `pos`） | ✅ |
+| 观测量 `rdf`（到 `-sel` 的径向分布 g(r)，可叠加空间维） | ✅ |
 
 验证（MXENE 10V_350K_7，前 3 帧）：
 - `-ref CAT` / `-ref ANI` 正确选出 772 个粗粒离子（CAT 为 3 bead，ANI 为 1 bead）。
@@ -410,6 +411,8 @@ mdrun_d -s run -deffnm run -ntmpi 4 \
   1 ps 内基本不解离），输出为 (lag × z × 壳) 多维；无 CIP 对时 S≡0。
 - `pos` 的 `reduce=msd`（400 帧）：逐 z-bin 的 MSD 从 0 增长到 ~0.01 nm²（1 ps），
   符合受限离子液体的量级。
+- `rdf`（CAT 周围 ANI）：r<0.37 nm 为 0（排除体积），r≈0.46 nm 处第一配位峰 g≈4.0，
+  之后振荡趋近 1；`rdfz` 输出 (r × z) 二维。
 
 修复：`survival`/`msd` 的状态数组扩容原用 `sfree`+`snew`（会清空已存数据），已改为
 `srenew` + 时间优先布局，扩容只追加、保留已存帧。
@@ -436,7 +439,7 @@ g_gcd_analysis_d -f run.trr -s run.tpr -n index.ndx \
 
 ### 待办（后续阶段）
 - P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
-- P2 续：其余观测量（efield/rdf/orient）与 reduction（msd）；bond 物种截断矩阵、
+- P2 续：其余观测量（efield/orient）与 reduction（msd 各向异性）；bond 物种截断矩阵、
   团簇（连通分量）；survival 的连续（非间歇）口径。
 - 偶极参考点选项 `-dipole-ref origin|com|interface`；current 的分子总电荷/原子两种口径。
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。

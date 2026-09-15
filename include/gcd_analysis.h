@@ -70,7 +70,8 @@ typedef enum {
     gcdOBS_CURRENT,      /* charge-weighted velocity q*v, vector */
     gcdOBS_CN,           /* coordination number to -sel, scalar */
     gcdOBS_BOND,         /* association fraction to -sel, scalar */
-    gcdOBS_POS           /* molecule position (used by reduce=msd) */
+    gcdOBS_POS,          /* molecule position (used by reduce=msd) */
+    gcdOBS_RDF           /* radial distribution to -sel */
 } gcd_obs_t;
 
 typedef enum {
