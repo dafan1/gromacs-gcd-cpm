@@ -138,6 +138,7 @@ typedef struct {
     /* structure factor (obs=sk) */
     int           knx, kny;
     double       *skacc;
+    double        sk_L1, sk_L2; /* reference in-plane box lengths */
     /* topology bonds (obs=tbond) */
     long         *tblhist;
     int           tblnb;
@@ -1656,15 +1657,13 @@ int main(int argc, char *argv[])
         }
         else if (outs[i].obs == gcdOBS_SK)
         {
-            int a1 = (kdim + 1) % 3;
-            int a2 = (kdim + 2) % 3;
-            int nm1 = (int)floor(kmax*box[a1][a1]/(2.0*M_PI));
-            int nm2 = (int)floor(kmax*box[a2][a2]/(2.0*M_PI));
-            if (nm1 < 1) nm1 = 1;
-            if (nm2 < 1) nm2 = 1;
-            outs[i].knx = 2*nm1 + 1;
-            outs[i].kny = 2*nm2 + 1;
-            snew(outs[i].skacc, outs[i].knx*outs[i].kny);
+            /* The mode grid is allocated lazily from the first frame's box
+             * (the trajectory box may differ from the tpr box). */
+            outs[i].knx = 0;
+            outs[i].kny = 0;
+            outs[i].skacc = NULL;
+            outs[i].sk_L1 = 0.0;
+            outs[i].sk_L2 = 0.0;
         }
         else if (outs[i].obs == gcdOBS_RDF2D)
         {
@@ -2431,9 +2430,27 @@ int main(int argc, char *argv[])
                 int    a2 = (kdim + 2) % 3;
                 double L1 = fr.box[a1][a1];
                 double L2 = fr.box[a2][a2];
-                int    nm1 = (o->knx - 1)/2;
-                int    nm2 = (o->kny - 1)/2;
+                int    nm1, nm2;
                 int    n1, n2, mm;
+                if (o->skacc == NULL)
+                {
+                    /* First frame: fix the reference box and the mode range,
+                     * so the labels and the accumulated k values agree. */
+                    o->sk_L1 = L1;
+                    o->sk_L2 = L2;
+                    nm1 = (int)floor(kmax*L1/(2.0*M_PI));
+                    nm2 = (int)floor(kmax*L2/(2.0*M_PI));
+                    if (nm1 < 1) nm1 = 1;
+                    if (nm2 < 1) nm2 = 1;
+                    o->knx = 2*nm1 + 1;
+                    o->kny = 2*nm2 + 1;
+                    snew(o->skacc, o->knx*o->kny);
+                }
+                else
+                {
+                    nm1 = (o->knx - 1)/2;
+                    nm2 = (o->kny - 1)/2;
+                }
                 for (n1 = -nm1; n1 <= nm1; n1++)
                 {
                     double k1 = 2.0*M_PI*n1/L1;
@@ -3208,16 +3225,21 @@ int main(int argc, char *argv[])
 
         if (o->obs == gcdOBS_SK)
         {
-            int    a1 = (kdim + 1) % 3;
-            int    a2 = (kdim + 2) % 3;
-            double L1 = box[a1][a1];
-            double L2 = box[a2][a2];
+            double L1 = o->sk_L1;
+            double L2 = o->sk_L2;
             int    nm1 = (o->knx - 1)/2;
             int    nm2 = (o->kny - 1)/2;
             int    n1, n2;
             double nfr = (o->grid.nsample > 0) ? (double)o->grid.nsample : 1.0;
             char   kfn[1200];
             FILE  *fk;
+
+            if (o->skacc == NULL)
+            {
+                fprintf(stderr, "gcd_analysis: no frames for sk '%s'; skipped\n",
+                        o->name);
+                continue;
+            }
 
             snprintf(kfn, sizeof(kfn), "%s.sk2d.dat", oprefix);
             fk = fopen(kfn, "w");
