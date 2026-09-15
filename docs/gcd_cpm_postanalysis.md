@@ -425,7 +425,8 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
 ```
 
 - 网格→坐标映射：间距 `box/nk`，偏移 `order/2-1`（网格 header 现含 `nkx/nky/nkz`）。
-- 输出 `<o>.pmf.dat`（`phi(V) count density`）与 `<o>.pot.dat`（`step time mean_phi(V)`）。
+- 输出 `<o>.pmf.dat`（`phi(V) count density`）、`<o>.pot.dat`（`step time mean_phi(V)`）
+  与 `<o>.efield.dat`（`step time Ex Ey Ez`，V/nm，离子平均的局域电场 `E=-∇φ`）。
 - 复用 `gcd_analysis` 的选分子/质心（`-ref`/`-cen`/`-molmode`）。
 - 验证（MXENE，10 帧，1544 离子）：逐帧平均电势 ≈ −0.68 V，直方图总计数 = 离子数×帧数。
 - 限制：读单 rank 的 `<prefix>.grid`；DD 需先拼接（`gridio.py`）或用面内平均的
@@ -626,5 +627,5 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。
 - 局部分子参考系、跟随中心（`-cyl-center-group`）。
 - 拓扑键（`F_BONDS`）/ 几何缔合判据（§3.6）。
-- 电极量深化：`g_gcd_couple` 支持 DD 网格（先拼接）；电极原子受力 / 局域电场落盘。
+- 电极量深化：`g_gcd_couple` 支持 DD 网格（先拼接）；电极原子受力的运行时落盘。
 

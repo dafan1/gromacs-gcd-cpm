@@ -176,6 +176,26 @@ static double grid_interp(const gcd_potgrid_t *G, const float *g, const rvec x)
     return c0*(1-fx) + c1*fx;
 }
 
+/* Electric field E = -grad(phi) at x, by central differences on the grid. */
+static void grid_field(const gcd_potgrid_t *G, const float *g, const rvec x, double E[3])
+{
+    double spx = G->box[0]/G->nkx;
+    double spy = G->box[4]/G->nky;
+    double spz = G->box[8]/G->nkz;
+    rvec   xp, xm;
+    int    k;
+
+    for (k = 0; k < 3; k++) { xp[k] = x[k]; xm[k] = x[k]; }
+    xp[0] += 0.5*spx; xm[0] -= 0.5*spx;
+    E[0] = -(grid_interp(G, g, xp) - grid_interp(G, g, xm))/spx;
+    xp[0] = xm[0] = x[0];
+    xp[1] += 0.5*spy; xm[1] -= 0.5*spy;
+    E[1] = -(grid_interp(G, g, xp) - grid_interp(G, g, xm))/spy;
+    xp[1] = xm[1] = x[1];
+    xp[2] += 0.5*spz; xm[2] -= 0.5*spz;
+    E[2] = -(grid_interp(G, g, xp) - grid_interp(G, g, xm))/spz;
+}
+
 int main(int argc, char *argv[])
 {
     const char *desc[] = {
@@ -232,6 +252,7 @@ int main(int argc, char *argv[])
     float       *grid = NULL;
     long        *hist = NULL;
     double      *psum = NULL;
+    double      *efx = NULL, *efy = NULL, *efz = NULL;
     long         nsum = 0;
     long         nframe = 0;
     char         outfn[1100];
@@ -284,6 +305,9 @@ int main(int argc, char *argv[])
 
     snew(hist, nbin);
     snew(psum, G.nrec);
+    snew(efx, G.nrec);
+    snew(efy, G.nrec);
+    snew(efz, G.nrec);
     for (i = 0; i < nbin; i++) hist[i] = 0;
 
     if (!read_first_frame(oenv, &status, ftp2fn(efTRX, NFILE, fnm), &fr, flags))
@@ -297,16 +321,18 @@ int main(int argc, char *argv[])
 
         {
             int    rec = grid_find(&G, (long long)fr.step);
-            double sum = 0.0;
+            double sum = 0.0, sex = 0.0, sey = 0.0, sez = 0.0;
             grid_read_record(&G, rec, grid);
             gcd_objects_frame(&ob, &fr, fr.box, (gcd_center_t)cen);
             for (m = 0; m < ob.nmol; m++)
             {
                 rvec   xc;
-                double phi;
+                double phi, E[3];
                 for (d = 0; d < 3; d++) xc[d] = ob.cen[m][d];
                 phi = grid_interp(&G, grid, xc)*POT_UNIT;
+                grid_field(&G, grid, xc, E);
                 sum += phi;
+                sex += E[0]; sey += E[1]; sez += E[2];
                 if (phi >= low && phi < up)
                 {
                     int bin = (int)((phi - low)*nbin/(up - low));
@@ -314,6 +340,9 @@ int main(int argc, char *argv[])
                 }
             }
             psum[rec] = (ob.nmol > 0) ? sum/ob.nmol : 0.0;
+            efx[rec] = (ob.nmol > 0) ? sex/ob.nmol*POT_UNIT : 0.0;
+            efy[rec] = (ob.nmol > 0) ? sey/ob.nmol*POT_UNIT : 0.0;
+            efz[rec] = (ob.nmol > 0) ? sez/ob.nmol*POT_UNIT : 0.0;
             nsum++;
         }
         nframe++;
@@ -354,11 +383,23 @@ int main(int argc, char *argv[])
     }
     fclose(fo);
 
-    printf("g_gcd_couple: wrote %s.pmf.dat and %s.pot.dat (%ld frames, %d ions)\n",
-           oprefix, oprefix, nsum, ob.nmol);
+    snprintf(outfn, sizeof(outfn), "%s.efield.dat", oprefix);
+    fo = fopen(outfn, "w");
+    if (fo == NULL) gmx_fatal(FARGS, "cannot write %s", outfn);
+    fprintf(fo, "# step time(ps) Ex Ey Ez (V/nm, mean over ions)\n");
+    for (i = 0; i < G.nrec; i++)
+    {
+        fprintf(fo, "%lld %.6g %.10g %.10g %.10g\n",
+                G.step[i], G.time[i], efx[i], efy[i], efz[i]);
+    }
+    fclose(fo);
+
+    printf("g_gcd_couple: wrote %s.pmf.dat, %s.pot.dat and %s.efield.dat (%ld frames, %d ions)\n",
+           oprefix, oprefix, oprefix, nsum, ob.nmol);
 
     gcd_objects_free(&ob);
     sfree(grid); sfree(hist); sfree(psum);
+    sfree(efx); sfree(efy); sfree(efz);
     sfree(G.step); sfree(G.time); sfree(G.off);
     fclose(G.fp);
     thanx(stderr);
