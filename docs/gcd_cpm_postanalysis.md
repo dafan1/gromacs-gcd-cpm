@@ -627,5 +627,6 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。
 - 局部分子参考系、跟随中心（`-cyl-center-group`）。
 - 拓扑键（`F_BONDS`）/ 几何缔合判据（§3.6）。
-- 电极量深化：`g_gcd_couple` 支持 DD 网格（先拼接）；电极原子受力的运行时落盘。
+- 电极量深化：`g_gcd_couple` 支持 DD 网格（先拼接）。
+  （电极原子冻结，逐原子电极受力无动力学意义，故不做；如需可加"电极整体净力/应力"。）
 
