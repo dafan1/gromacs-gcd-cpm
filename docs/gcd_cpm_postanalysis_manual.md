@@ -95,6 +95,7 @@ g_gcd_analysis -f traj.trr -s topol.tpr -n index.ndx \
 | `-dipole-ref` | int | 0 | Dipole reference: 0 com, 1 origin, 2 `-dipole-origin` |
 | `-dipole-origin` | vec | `0 0 0` | Reference point for `-dipole-ref 2` |
 | `-current-mode` | int | 0 | Current: 0 atomwise `Σq·v`, 1 molecular `Q_mol·v_com` |
+| `-wall`, `-wallsigma`, `-walleps` | str,real,real | —,0.3,0.5 | Wall `.gro` and its LJ σ/ε for `walllj` |
 
 ### 3.2 Config file
 
@@ -206,6 +207,7 @@ per cell.
 | `species` | — | — | Solvation-species (coordination-combination) populations |
 | `traj` | any | — | Per-molecule centre trajectory |
 | `distmat` | — | — | Per-frame centre–centre distance matrix |
+| `walllj` | any | 1 | LJ energy of each molecule with a fixed wall (`-wall`, `-wallsigma`, `-walleps`) |
 
 Observable-specific notes:
 

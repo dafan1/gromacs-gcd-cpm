@@ -58,6 +58,48 @@
 
 static const char *gcd_comp_xyz[3] = { "x", "y", "z" };
 
+/* Fixed wall atoms for the walllj observable (positions from a .gro file). */
+static int   g_nwall = 0;
+static rvec *g_wallx = NULL;
+
+static int gcd_read_wall(const char *fn, int *nwall, rvec **wallx)
+{
+    FILE *fp = fopen(fn, "r");
+    char  line[256];
+    int   n, i;
+
+    if (fp == NULL)
+    {
+        return 1;
+    }
+    if (fgets(line, sizeof(line), fp) == NULL ||
+        fgets(line, sizeof(line), fp) == NULL)
+    {
+        fclose(fp);
+        return 1;
+    }
+    n = atoi(line);
+    if (n <= 0)
+    {
+        fclose(fp);
+        return 1;
+    }
+    snew(*wallx, n);
+    for (i = 0; i < n; i++)
+    {
+        if (fgets(line, sizeof(line), fp) == NULL)
+        {
+            break;
+        }
+        (*wallx)[i][0] = atof(line + 20);
+        (*wallx)[i][1] = atof(line + 28);
+        (*wallx)[i][2] = atof(line + 36);
+    }
+    fclose(fp);
+    *nwall = i;
+    return 0;
+}
+
 typedef struct {
     char           name[GCD_NAMELEN];
     gcd_regnode_t *reg;
@@ -132,6 +174,7 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "traj")    == 0) { *o = gcdOBS_TRAJ;    return 0; }
     if (strcmp(s, "distmat") == 0) { *o = gcdOBS_DISTMAT; return 0; }
     if (strcmp(s, "localang") == 0) { *o = gcdOBS_LOCALANG; return 0; }
+    if (strcmp(s, "walllj")   == 0) { *o = gcdOBS_WALLLJ;  return 0; }
     return 1;
 }
 
@@ -746,6 +789,9 @@ int main(int argc, char *argv[])
     static rvec   dipole_origin = {0.0, 0.0, 0.0};
     static int    current_mode = 0;
     static int    vlag     = -1;
+    static char  *wall_file = NULL;
+    static real   wall_sigma = 0.3;
+    static real   wall_eps   = 0.5;
     static int    coords   = 0;
     static int    molmode  = 0;
     static int    atoms    = 0;
@@ -845,7 +891,13 @@ int main(int argc, char *argv[])
         { "-current-mode", FALSE, etINT, {&current_mode},
           "Current: 0 atomwise sum q*v, 1 molecular Q_mol*v_com [0]" },
         { "-vlag", FALSE, etINT, {&vlag},
-          "Lag (frames) for reduce=vanhove [-1 = ntime/2]" }
+          "Lag (frames) for reduce=vanhove [-1 = ntime/2]" },
+        { "-wall", FALSE, etSTR, {&wall_file},
+          "Wall-atom .gro file for the walllj observable" },
+        { "-wallsigma", FALSE, etREAL, {&wall_sigma},
+          "Wall-atom LJ sigma (nm) [0.3]" },
+        { "-walleps", FALSE, etREAL, {&wall_eps},
+          "Wall-atom LJ epsilon (kJ/mol) [0.5]" }
     };
 
     t_filenm fnm[] = {
@@ -1450,6 +1502,18 @@ int main(int argc, char *argv[])
                           outs[i].name);
             }
         }
+        if (outs[i].obs == gcdOBS_WALLLJ)
+        {
+            if (outs[i].reduce != gcdRED_AVG)
+            {
+                gmx_fatal(FARGS, "walllj supports reduce=avg only (out '%s')",
+                          outs[i].name);
+            }
+            if (wall_file == NULL)
+            {
+                gmx_fatal(FARGS, "walllj needs -wall <file.gro>");
+            }
+        }
         if (outs[i].obs == gcdOBS_RDF)
         {
             need_pairs = 1;
@@ -1514,6 +1578,26 @@ int main(int argc, char *argv[])
     if (need_pairs)
     {
         snew(paircounts, ob.nmol);
+    }
+
+    /* fixed wall atoms for the walllj observable */
+    {
+        int need_wall = 0;
+        for (i = 0; i < nout; i++)
+        {
+            if (outs[i].obs == gcdOBS_WALLLJ)
+            {
+                need_wall = 1;
+            }
+        }
+        if (need_wall)
+        {
+            if (gcd_read_wall(wall_file, &g_nwall, &g_wallx) != 0)
+            {
+                gmx_fatal(FARGS, "cannot read wall file '%s'", wall_file);
+            }
+            fprintf(stderr, "Wall: %d atoms from %s\n", g_nwall, wall_file);
+        }
     }
 
     /* ---------------- init grids (time axis grows dynamically) -------- */
@@ -1593,6 +1677,10 @@ int main(int argc, char *argv[])
             snew(outs[i].den, sp);
         }
         else if (outs[i].obs == gcdOBS_FREEVOL)
+        {
+            snew(outs[i].den, outs[i].grid.ncell);
+        }
+        else if (outs[i].obs == gcdOBS_WALLLJ)
         {
             snew(outs[i].den, outs[i].grid.ncell);
         }
@@ -2715,6 +2803,61 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            if (o->obs == gcdOBS_WALLLJ)
+            {
+                int ntype = top.idef.atnr;
+                for (m = 0; m < ob.nmol; m++)
+                {
+                    rvec   xc;
+                    double coord[GCD_MAXDIM];
+                    long   cell = 0;
+                    double e = 0.0;
+                    int    d, k, aa, w;
+                    for (k = 0; k < 3; k++) xc[k] = ob.cen[m][k];
+                    if (wrap) wrap_into_box(xc, fr.box);
+                    if (!gcd_region_inside(reg, xc)) continue;
+                    if (o->ndim > 0)
+                    {
+                        double c3[3];
+                        gcd_coord_transform((gcd_coord_t)coords, xc, center, axis, c3);
+                        for (d = 0; d < o->ndim; d++)
+                        {
+                            int comp = gcd_axis_component((gcd_coord_t)coords,
+                                                          o->axis[d].name);
+                            coord[d] = c3[comp];
+                        }
+                        cell = gcd_grid_cell(&o->grid, coord);
+                        if (cell < 0) continue;
+                    }
+                    for (aa = ob.mol_start[m]; aa < ob.mol_start[m+1]; aa++)
+                    {
+                        int    ta   = top.atoms.atom[ob.atom[aa]].type;
+                        double c6a  = top.idef.iparams[ta*ntype+ta].lj.c6;
+                        double c12a = top.idef.iparams[ta*ntype+ta].lj.c12;
+                        double sig_a, eps_a, sig, eps;
+                        if (c6a <= 0.0 || c12a <= 0.0) continue;
+                        sig_a = pow(c12a/c6a, 1.0/6.0);
+                        eps_a = c6a*c6a/(4.0*c12a);
+                        sig = 0.5*(sig_a + wall_sigma);
+                        eps = sqrt(eps_a*wall_eps);
+                        for (w = 0; w < g_nwall; w++)
+                        {
+                            rvec   dw;
+                            double r2, inv6;
+                            pbc_dx(&pbc, ob.x[aa], g_wallx[w], dw);
+                            r2 = dw[0]*dw[0] + dw[1]*dw[1] + dw[2]*dw[2];
+                            if (r2 < 1e-12) continue;
+                            inv6 = sig*sig/r2;
+                            inv6 = inv6*inv6*inv6;
+                            e += 4.0*eps*(inv6*inv6 - inv6);
+                        }
+                    }
+                    o->den[cell] += 1.0;
+                    gcd_grid_accum(&o->grid, cell, acc_index, 0, e);
+                }
+                continue;
+            }
+
             for (m = 0; m < ob.nmol; m++)
             {
                 rvec   xc;
@@ -3272,6 +3415,19 @@ int main(int argc, char *argv[])
             label = "free volume fraction";
             scale = 1.0;
         }
+        else if (o->obs == gcdOBS_WALLLJ)
+        {
+            long cell;
+            for (cell = 0; cell < o->grid.ncell; cell++)
+            {
+                if (o->den[cell] > 0.0)
+                {
+                    o->grid.acc[cell*o->grid.ncomp] /= o->den[cell];
+                }
+            }
+            label = "wall LJ energy (kJ/mol)";
+            scale = 1.0;
+        }
         else if (o->obs == gcdOBS_ORIENT)
         {
             long sp_n = 1;
@@ -3485,6 +3641,10 @@ int main(int argc, char *argv[])
     }
     sfree(mol_charge);
     sfree(mol_mass);
+    if (g_wallx != NULL)
+    {
+        sfree(g_wallx);
+    }
 
     thanx(stderr);
     return 0;

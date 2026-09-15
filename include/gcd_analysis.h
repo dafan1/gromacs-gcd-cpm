@@ -85,7 +85,8 @@ typedef enum {
     gcdOBS_SPECIES,      /* solvation species (coordination combination) */
     gcdOBS_TRAJ,         /* per-molecule centre trajectory output */
     gcdOBS_DISTMAT,      /* per-frame centre-centre distance matrix */
-    gcdOBS_LOCALANG      /* local-frame neighbour angle to the molecular axis */
+    gcdOBS_LOCALANG,     /* local-frame neighbour angle to the molecular axis */
+    gcdOBS_WALLLJ        /* LJ interaction with a fixed wall */
 } gcd_obs_t;
 
 typedef enum {
