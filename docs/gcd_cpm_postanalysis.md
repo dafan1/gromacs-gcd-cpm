@@ -232,7 +232,8 @@ src/gmxlib/gcd_analysis.{c,h}      核心库（唯一真源，I/O 无关）
     └─ 自描述输出 + .meta
 
 src/tools/g_gcd_analysis.c          万能驱动（后处理）
-src/mdlib/gcd_analysis_onfly.{c,h}  在线累积模块（挂 mdrun）
+src/tools/g_gcd_electrode.c          电极原始数据（mdrun 落盘）分析器
+src/mdlib/gcd_cpm_dump.{c,h}         运行时原始数据落盘（受开关控制，仅写文件）
 ```
 
 - **I/O 抽象成帧回调**：核心库不直接读轨迹，输入是“每帧回调”，因此**离线与在线共用同一内核**。
@@ -284,10 +285,10 @@ g_gcd_analysis ... -ref WATER -sel WATER -bond-kind hbond \
   -bond-atoms 'O H O' -bond-angle 30 -bond-shell 0,0.25 \
   -out 'hb=bond dims=z reduce=avg' -o hbond
 
-# 在线（mdrun 选项，示例）
-mdrun_d -s run -deffnm run -ntmpi 4 \
-        -cpmanalysis on -cpmaregion 'pore=cyl(z,0 0,1.0)' \
-        -cpmaout 'rho=charge region=pore dims=r,z nbin=50,100' -cpmaoutfile onfly_
+# GCD/CPM 电极数据：运行时落盘（开关） + 分析端读取
+mdrun_d -s run -deffnm run -ntmpi 4 -cpmdump edump   # 写 edump.q / edump.phi / ...
+g_gcd_electrode -dump edump -s run.tpr -n index.ndx \
+  -control itpgcd.bin -out 'ecacf=current dims=none reduce=acf' -o elec
 ```
 
 通用选项沿用 `gmx_post` 风格：`-b/-e/-dt`（帧范围/步长）、`-CR`（截断）、`-D`（介电常数）等；
@@ -295,19 +296,51 @@ mdrun_d -s run -deffnm run -ntmpi 4 \
 
 ---
 
-## 6. 在线输出（`gcd_analysis_onfly`）
+## 6. GCD/CPM 专属数据的输出与分析
 
-**为什么需要**：GCD/CPM 的电极电荷、电流、电极电势、体相电势网格**不在标准轨迹里**，
-只能在线拿到。
+**为什么需要**：GCD/CPM 的电极电荷、电流、电极电势、体相电势**不在标准轨迹里**，
+只能由 mdrun 在运行时产出。
 
-- **挂载点**：
-  - `pme.c` 的 `bCalcQ` 块（电荷求解后）→ 电极电荷、电极电势、电流、体相电势网格。
-  - `force.c` 力计算后 → 逐原子电荷、局域电场。
-- **需要输出的 CPM 专属量**：`ElectrodeQ`、`Phiofelectrode_cc`、体相电势网格、
-  电极电流（`BulkOUT.dat` 已有）、逐原子电荷（`md->chargeA`）。
-- **续跑**：沿用 `gcd_cpm_restart.dat` 模式，累积量随相位一起存/读（cpt 会重做一步，注意存“步初”）。
-- **多 rank**：输出仅 master；区域判定用本地原子（DD 下 home/halo 已由现有代码处理）。
-- **与后处理共用内核**：区域表达式、分箱、动态数组、输出格式全部复用 `gcd_analysis`。
+### 6.1 架构：运行时落盘 + 分析端读取（解耦）
+
+不在 MD 循环里做分箱/累积，而是：
+
+1. **运行时（mdrun）**：由一个**控制开关**决定是否把**原始数据**写到额外文件，
+   沿用现有 `out_charge.txt` / `BulkOUT.dat` 的模式（master rank 写、续跑追加、
+   步初状态随 `gcd_cpm_restart.dat` 恢复）。
+2. **分析端（`g_gcd_electrode`）**：读取这些原始文件 + `tpr`/`index.ndx`，
+   复用 `gcd_analysis` 内核（区域、分箱、`acf`/`avg` 等）做分析。
+
+好处：MD 核心改动最小（只写文件，不做分析逻辑）；分析可反复重跑、可换口径，
+无需重新模拟；也便于把电极量与非电极量（轨迹里的离子）联合分析。
+
+### 6.2 已有输出
+
+- `out_charge.txt`：每个输出步的**逐电极点电荷**（**记录序**，见 `force.c`
+  `ElectrodeQ[rec] = md->chargeA[atom_of_record(rec)]`）。
+- `BulkOUT.dat`：体相/正极/负极平均电位，以及（GCD 下）施加电荷与电流。
+
+### 6.3 待补的运行时原始输出（新增开关，如 `-cpmdump <prefix>`）
+
+| 数据 | 来源 | 备注 |
+|---|---|---|
+| 逐电极点**电位** | `Phiofelectrode_cc`（`pme.c`） | 与 `out_charge.txt` 同为记录序 |
+| 逐电极点**电流** | 电荷对时间差分 | 或直接输出电荷，分析端差分 |
+| 体相**电势网格** | `pme.c` 的 bulk 电势 | 体积大，需开关 + 可选二进制/降采样 |
+| 逐原子电荷 | `md->chargeA`（`force.c`） | 可选，用于局域电场 |
+
+### 6.4 分析端 `g_gcd_electrode`
+
+- 读原始文件（记录序 → 原子序用 `itpgcd.bin` 的 `UserElectrodeID` 映射）。
+- 复用 `gcd_analysis`：按电极分组/区域做 `avg`、`acf`（电流自相关 → 电导）、
+  与轨迹里的离子量联合分箱。
+- 多 rank 一致性：只分析 master 写的文件，天然与并行无关。
+
+### 6.5 待确认
+
+- 体相电势网格的体量（是否值得落盘，还是只在需要时开）。
+- 输出频率（复用 `OutQfreq`/`freqOut` 还是独立开关）。
+- 记录序 → 原子序映射在分析端的读取（`itpgcd.bin` 已有解析代码可复用）。
 
 ---
 
@@ -322,7 +355,7 @@ mdrun_d -s run -deffnm run -ntmpi 4 \
 | **P4 结构** | `rdf/cn/orient/hbond`（含柱/球坐标、平面几何） | 与对应旧工具一致 |
 | **P5 能量/力** | LJ+Coul、平均力、电场 | 与 `9g_energy_bin-467` 一致 |
 | **P6 时间相关** | `vacf/msd/acf/survival` | 与 `9g_VACF_cm`/`9g_msd_cm` 一致 |
-| **P7 在线** | `gcd_analysis_onfly` + mdrun 选项 + 续跑 | 在线与后处理对同一量结果一致；续跑连续 |
+| **P7 电极数据** | 运行时落盘（`-cpmdump`，逐点电荷/电位/电流）+ 分析器 `g_gcd_electrode` + 续跑 | 分析器结果与 `out_charge.txt`/`BulkOUT.dat` 一致；续跑连续 |
 | **P8 收尾** | 旧工具标记 deprecated、文档、回归脚本（仿 `phase0_cmp.py`） | 文档 + 回归通过 |
 
 ---
@@ -470,5 +503,5 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。
 - 局部分子参考系、跟随中心（`-cyl-center-group`）。
 - 拓扑键（`F_BONDS`）/ 几何缔合判据（§3.6）。
-- 在线模块 `gcd_analysis_onfly`（§6）。
+- 运行时电极数据落盘 + 分析器 `g_gcd_electrode`（§6）。
 
