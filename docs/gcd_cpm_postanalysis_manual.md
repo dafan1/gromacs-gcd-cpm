@@ -361,7 +361,7 @@ single-rank run to within round-off.
 
 ---
 
-## 6. Regression test
+## 6. Regression test and CI
 
 ```
 bash cpm_scripts/regression/run.sh build              # compare against golden
@@ -373,6 +373,21 @@ bundled under `cpm_scripts/regression/system/`.  `regression.cfg` exercises
 every observable and writes 55 output files, compared against
 `cpm_scripts/regression/golden/`.  A successful run prints
 `PASS: 55 files match the golden output`.
+
+Unit tests for the analysis kernel (region parser, coordinate transforms,
+binning) live in `cpm_scripts/tests/`:
+
+```
+bash cpm_scripts/tests/run.sh build     # 116 checks
+```
+
+Everything can be run in one go with `cpm_scripts/ci.sh` (unit tests,
+regression, and the P0 cross-check against `g_density`/`g_rdf` when a real
+system is available):
+
+```
+bash cpm_scripts/ci.sh build [system_dir]
+```
 
 ---
 
