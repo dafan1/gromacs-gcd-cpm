@@ -115,7 +115,7 @@ endforeach()
 # The GCD/CPM helper tools use OpenMP for their O(N^2) matrix sums; the shared
 # tool loop above does not add the OpenMP compile flags, so add them here.
 if(OpenMP_C_FLAGS)
-    foreach(TOOL g_gcd_matrix g_gcd_convert g_gcd_rawmatrix)
+    foreach(TOOL g_gcd_matrix g_gcd_convert g_gcd_rawmatrix g_gcd_analysis)
         if(TARGET ${TOOL})
             target_compile_options(${TOOL} PRIVATE ${OpenMP_C_FLAGS})
         endif()

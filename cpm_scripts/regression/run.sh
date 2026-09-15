@@ -29,6 +29,7 @@ cd "$WORK"
     -ref System -sel System -selgroups System -cutoff 0.6 \
     -molmode 0 -cen 2 -pA1 0 -pA2 1 -pA3 2 -orient 1 \
     -rmin 0 -rmax 0.6 -kmax 3 -kdim 2 -dx 0.5 -ratom 0.15 -probe 0 \
+    -nt 1 \
     -config "$HERE/regression.cfg" -o out >/dev/null 2>&1
 
 if [ "${REGRESSION_UPDATE:-0}" = "1" ]; then

@@ -38,6 +38,10 @@
 #include <math.h>
 #include <ctype.h>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include "typedefs.h"
 #include "vec.h"
 #include "smalloc.h"
@@ -663,6 +667,7 @@ int main(int argc, char *argv[])
     static char  *selgroups = NULL;
     static char  *selcutoffs = NULL;
     static char  *periodic = NULL;
+    static int    nt       = 0;
     static int    coords   = 0;
     static int    molmode  = 0;
     static int    atoms    = 0;
@@ -752,7 +757,9 @@ int main(int argc, char *argv[])
         { "-e",       FALSE, etINT,  {&e},
           "Last frame index (exclusive, -1 = all) [-1]" },
         { "-o",       FALSE, etSTR,  {&oprefix},
-          "Output prefix [analysis]" }
+          "Output prefix [analysis]" },
+        { "-nt",      FALSE, etINT,  {&nt},
+          "Number of OpenMP threads (0 = system default) [0]" }
     };
 
     t_filenm fnm[] = {
@@ -824,6 +831,14 @@ int main(int argc, char *argv[])
     trx_file = ftp2fn(efTRX, NFILE, fnm);
     tps_file = ftp2fn(efTPS, NFILE, fnm);
     ndx_file = ftp2fn_null(efNDX, NFILE, fnm);
+
+#ifdef _OPENMP
+    if (nt > 0)
+    {
+        omp_set_num_threads(nt);
+    }
+    fprintf(stderr, "OpenMP threads: %d\n", omp_get_max_threads());
+#endif
 
     read_tps_conf(tps_file, title, &top, &ePBC, &xdum, NULL, box, TRUE);
     memset(&obsel, 0, sizeof(obsel));
@@ -1874,6 +1889,9 @@ int main(int argc, char *argv[])
                 {
                     sp_n *= o->axis[d].nbin;
                 }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic) private(d, j, k)
+#endif
                 for (m = 0; m < ob.nmol; m++)
                 {
                     rvec   xc;
@@ -1914,6 +1932,9 @@ int main(int argc, char *argv[])
                             continue;
                         }
                     }
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
                     o->den[spcell] += 1.0;
                     for (j = 0; j < obsel.nmol; j++)
                     {
@@ -1930,8 +1951,8 @@ int main(int argc, char *argv[])
                             int rb = (int)((dd - rlo)/dr);
                             if (rb >= 0 && rb < nr)
                             {
-                                gcd_grid_accum(&o->grid,
-                                               (long)rb*sp_n + spcell,
+                                gcd_grid_accum_atomic(&o->grid,
+                                                      (long)rb*sp_n + spcell,
                                                acc_index, 0, 1.0);
                             }
                         }
@@ -2053,6 +2074,9 @@ int main(int argc, char *argv[])
             if (o->obs == gcdOBS_ENERGY)
             {
                 int ntype = top.idef.atnr;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
                 for (m = 0; m < ob.nmol; m++)
                 {
                     rvec   xc;
@@ -2124,9 +2148,12 @@ int main(int argc, char *argv[])
                             }
                         }
                     }
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
                     o->den[cell] += 1.0;
-                    gcd_grid_accum(&o->grid, cell, acc_index, 0, elj);
-                    gcd_grid_accum(&o->grid, cell, acc_index, 1, ecoul);
+                    gcd_grid_accum_atomic(&o->grid, cell, acc_index, 0, elj);
+                    gcd_grid_accum_atomic(&o->grid, cell, acc_index, 1, ecoul);
                 }
                 continue;
             }
@@ -2316,6 +2343,9 @@ int main(int argc, char *argv[])
                 if (nx < 1) nx = 1;
                 if (ny < 1) ny = 1;
                 if (nz < 1) nz = 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic) private(iy, iz, aa, k)
+#endif
                 for (ix = 0; ix < nx; ix++)
                 {
                     rvec p;
@@ -2362,10 +2392,13 @@ int main(int argc, char *argv[])
                                     continue;
                                 }
                             }
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
                             o->den[cell] += 1.0;
                             if (isfree)
                             {
-                                gcd_grid_accum(&o->grid, cell, acc_index, 0, 1.0);
+                                gcd_grid_accum_atomic(&o->grid, cell, acc_index, 0, 1.0);
                             }
                         }
                     }

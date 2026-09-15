@@ -22,6 +22,10 @@
 #include <math.h>
 #include <ctype.h>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include "typedefs.h"
 #include "vec.h"
 #include "smalloc.h"
@@ -883,6 +887,9 @@ void gcd_pair_counts(const gcd_objects_t *a, const gcd_objects_t *b,
     double rmin2 = rmin*rmin;
     double rmax2 = rmax*rmax;
 
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) private(j)
+#endif
     for (i = 0; i < a->nmol; i++)
     {
         counts[i] = 0;
@@ -913,6 +920,9 @@ void gcd_pair_counts_cut(const gcd_objects_t *a, const gcd_objects_t *b,
     double rmin2 = rmin*rmin;
     double rmax2 = rmax*rmax;
 
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) private(j)
+#endif
     for (i = 0; i < a->nmol; i++)
     {
         int spa = a->mol_species[i];
@@ -1075,6 +1085,25 @@ void gcd_grid_accum(gcd_grid_t *g, long cell, int itime, int comp, double val)
     {
         base = (long)cell*g->ncomp + comp;
     }
+    g->acc[base] += val;
+}
+
+void gcd_grid_accum_atomic(gcd_grid_t *g, long cell, int itime, int comp, double val)
+{
+    long base;
+    if (cell < 0 || comp < 0 || comp >= g->ncomp)
+    {
+        return;
+    }
+    if (g->keep_time)
+    {
+        gcd_grid_accum(g, cell, itime, comp, val);
+        return;
+    }
+    base = (long)cell*g->ncomp + comp;
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
     g->acc[base] += val;
 }
 

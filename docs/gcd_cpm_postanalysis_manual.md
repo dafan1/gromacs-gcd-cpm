@@ -91,6 +91,7 @@ g_gcd_analysis -f traj.trr -s topol.tpr -n index.ndx \
 | `-selgroups`, `-cutoff` | string | — | Comma-separated groups / cutoffs for the `species` observable |
 | `-probe`, `-dx`, `-ratom` | real | 0, 0.1, 0.15 | Free-volume probe radius, lattice spacing, obstacle radius (nm) |
 | `-tbllo`, `-tblhi`, `-tblnb` | real,real,int | 0, 1, 100 | Topology-bond length histogram bounds and bins |
+| `-nt` | int | 0 | Number of OpenMP threads (0 = system default) |
 
 ### 3.2 Config file
 
@@ -438,8 +439,12 @@ g_gcd_couple -grid g -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
   with a non-periodic axis.
 - **Uniform time step**: the lag axes of `acf`/`vacf`/`msd`/`ngp`/`survival`
   assume a constant frame spacing (taken from the first two frames).
-- **Performance**: `cluster`, `rdf`, `energy`, `freevol` are O(N²) (or
-  O(N·natoms)) per frame and are not OpenMP-parallel yet.
+- **Performance**: the O(N²) kernels (`cn`/`bond` pair counts, `rdf`,
+  `energy`, `freevol`) are OpenMP-parallel.  Use `-nt N` or the
+  `OMP_NUM_THREADS` environment variable.  Parallel results match the serial
+  ones exactly for the integer-count observables and to floating-point
+  rounding for the energy; the regression test uses `-nt 1` for a
+  deterministic golden comparison.
 - `g_gcd_couple` reads a single-rank grid; stitch DD rank files first.
 - Electrode atoms are frozen in CPM/GCD, so per-atom electrode forces are not
   written (only the electrode charge/potential, which are the meaningful
