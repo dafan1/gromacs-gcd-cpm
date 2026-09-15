@@ -92,6 +92,10 @@ typedef struct {
     /* structure factor (obs=sk) */
     int           knx, kny;
     double       *skacc;
+    /* topology bonds (obs=tbond) */
+    long         *tblhist;
+    int           tblnb;
+    double        tbllo, tblhi;
 } gcd_outdef_t;
 
 static int parse_obs(const char *s, gcd_obs_t *o)
@@ -114,6 +118,7 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "sk")      == 0) { *o = gcdOBS_SK;      return 0; }
     if (strcmp(s, "rdf2d")   == 0) { *o = gcdOBS_RDF2D;   return 0; }
     if (strcmp(s, "freevol") == 0) { *o = gcdOBS_FREEVOL; return 0; }
+    if (strcmp(s, "tbond")   == 0) { *o = gcdOBS_TBOND;   return 0; }
     return 1;
 }
 
@@ -599,6 +604,10 @@ int main(int argc, char *argv[])
     static real   probe_r  = 0.0;
     static real   probe_dx = 0.1;
     static real   atom_r   = 0.15;
+    static int    pD = -1, pH = -1, pA = -1;
+    static real   bondangle = 0.0;
+    static real   tbl_lo = 0.0, tbl_hi = 1.0;
+    static int    tbl_nb = 100;
     static int    coords   = 0;
     static int    molmode  = 0;
     static int    atoms    = 0;
@@ -635,6 +644,20 @@ int main(int argc, char *argv[])
           "Free-volume probe lattice spacing (nm) [0.1]" },
         { "-ratom",   FALSE, etREAL, {&atom_r},
           "Obstacle atom radius for free volume (nm) [0.15]" },
+        { "-pD",      FALSE, etINT,  {&pD},
+          "Donor atom index (in molecule) for the bond angle criterion" },
+        { "-pH",      FALSE, etINT,  {&pH},
+          "Hydrogen atom index for the bond angle criterion" },
+        { "-pA",      FALSE, etINT,  {&pA},
+          "Acceptor atom index (in selection molecule) for the bond angle" },
+        { "-bondangle", FALSE, etREAL, {&bondangle},
+          "Minimum D-H...A angle (deg) for the bond criterion; 0 disables it" },
+        { "-tbllo",   FALSE, etREAL, {&tbl_lo},
+          "Topology bond length histogram lower bound (nm) [0]" },
+        { "-tblhi",   FALSE, etREAL, {&tbl_hi},
+          "Topology bond length histogram upper bound (nm) [1]" },
+        { "-tblnb",   FALSE, etINT,  {&tbl_nb},
+          "Topology bond length histogram bins [100]" },
         { "-config",  FALSE, etSTR,  {&config},
           "Config file with region/out declarations [gcd_analysis.cfg]" },
         { "-cen",     FALSE, etINT,  {&com},
@@ -1146,6 +1169,14 @@ int main(int argc, char *argv[])
                           outs[i].name);
             }
         }
+        if (outs[i].obs == gcdOBS_TBOND)
+        {
+            if (outs[i].reduce != gcdRED_AVG)
+            {
+                gmx_fatal(FARGS, "tbond supports reduce=avg only (out '%s')",
+                          outs[i].name);
+            }
+        }
         if (outs[i].obs == gcdOBS_RDF)
         {
             need_pairs = 1;
@@ -1259,6 +1290,13 @@ int main(int argc, char *argv[])
         {
             snew(outs[i].den, outs[i].grid.ncell);
         }
+        else if (outs[i].obs == gcdOBS_TBOND)
+        {
+            outs[i].tblnb = tbl_nb;
+            outs[i].tbllo = tbl_lo;
+            outs[i].tblhi = tbl_hi;
+            snew(outs[i].tblhist, tbl_nb);
+        }
     }
 
     /* ---------------- main loop ---------------- */
@@ -1299,7 +1337,8 @@ int main(int argc, char *argv[])
                     break;
                 }
             }
-            if (reg == NULL)
+            if (reg == NULL && strcmp(o->region, "all") != 0 &&
+                strcmp(o->region, "none") != 0)
             {
                 gmx_fatal(FARGS, "out '%s' refers to unknown region '%s'",
                           o->name, o->region);
@@ -1319,23 +1358,87 @@ int main(int argc, char *argv[])
                     snew(shellcount, need);
                     shellcount_alloc = (int)need;
                 }
-                for (s = 0; s < o->nshell; s++)
+                if (pD >= 0 && pH >= 0 && pA >= 0 && bondangle > 0.0)
                 {
-                    if (cutmatrix != NULL)
+                    /* geometric association with a D-H...A angle criterion:
+                     * the H...A distance must fall in the shell and the angle
+                     * D-H...A must be at least -bondangle degrees. */
+                    int    m2, s2, jj, kk;
+                    double cmin = cos(bondangle*M_PI/180.0);
+                    for (m2 = 0; m2 < ob.nmol; m2++)
                     {
-                        gcd_pair_counts_cut(&ob, &obsel, fr.box,
+                        int aD = ob.mol_start[m2] + pD;
+                        int aH = ob.mol_start[m2] + pH;
+                        for (s2 = 0; s2 < o->nshell; s2++)
+                        {
+                            double lo = o->shell_lo[s2], hi = o->shell_hi[s2];
+                            int    cnt = 0;
+                            if (aH < ob.mol_start[m2+1])
+                            {
+                                for (jj = 0; jj < obsel.nmol; jj++)
+                                {
+                                    int    aA = obsel.mol_start[jj] + pA;
+                                    double u[3], w[3], nu = 0.0, nw = 0.0, dot = 0.0;
+                                    double r2 = 0.0, r, c;
+                                    if (aA >= obsel.mol_start[jj+1]) continue;
+                                    if (samegrp && jj == m2) continue;
+                                    for (kk = 0; kk < 3; kk++)
+                                    {
+                                        double dv = ob.x[aH][kk] - obsel.x[aA][kk];
+                                        double L  = fr.box[kk][kk];
+                                        if (L > 0.0)
+                                        {
+                                            while (dv >  0.5*L) dv -= L;
+                                            while (dv < -0.5*L) dv += L;
+                                        }
+                                        r2 += dv*dv;
+                                    }
+                                    r = sqrt(r2);
+                                    if (r < lo || r >= hi) continue;
+                                    for (kk = 0; kk < 3; kk++)
+                                    {
+                                        u[kk] = ob.x[aD][kk] - ob.x[aH][kk];
+                                        w[kk] = obsel.x[aA][kk] - ob.x[aH][kk];
+                                    }
+                                    for (kk = 0; kk < 3; kk++)
+                                    {
+                                        dot += u[kk]*w[kk];
+                                        nu  += u[kk]*u[kk];
+                                        nw  += w[kk]*w[kk];
+                                    }
+                                    if (nu > 0.0 && nw > 0.0)
+                                    {
+                                        c = dot/sqrt(nu*nw);
+                                        if (c >  1.0) c =  1.0;
+                                        if (c < -1.0) c = -1.0;
+                                        if (c >= cmin) cnt++;
+                                    }
+                                }
+                            }
+                            shellcount[(long)s2*ob.nmol + m2] = cnt;
+                        }
+                    }
+                }
+                else
+                {
+                    for (s = 0; s < o->nshell; s++)
+                    {
+                        if (cutmatrix != NULL)
+                        {
+                            gcd_pair_counts_cut(&ob, &obsel, fr.box,
+                                                o->shell_lo[s], o->shell_hi[s],
+                                                cutmatrix, cut_nspb,
+                                                samegrp, paircounts);
+                        }
+                        else
+                        {
+                            gcd_pair_counts(&ob, &obsel, fr.box,
                                             o->shell_lo[s], o->shell_hi[s],
-                                            cutmatrix, cut_nspb,
                                             samegrp, paircounts);
+                        }
+                        memcpy(&shellcount[(long)s*ob.nmol], paircounts,
+                               ob.nmol*sizeof(int));
                     }
-                    else
-                    {
-                        gcd_pair_counts(&ob, &obsel, fr.box,
-                                        o->shell_lo[s], o->shell_hi[s],
-                                        samegrp, paircounts);
-                    }
-                    memcpy(&shellcount[(long)s*ob.nmol], paircounts,
-                           ob.nmol*sizeof(int));
                 }
             }
 
@@ -2097,6 +2200,52 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            if (o->obs == gcdOBS_TBOND)
+            {
+                int    nb = o->tblnb;
+                double lo = o->tbllo, hi = o->tblhi;
+                double db = (hi - lo)/nb;
+                int    fts[3] = { F_BONDS, F_CONSTR, F_CONSTRNC };
+                int    fi;
+                for (fi = 0; fi < 3; fi++)
+                {
+                    t_ilist *bl = &top.idef.il[fts[fi]];
+                    int      bb = 0;
+                    while (bb < bl->nr)
+                    {
+                        int n = bl->iatoms[bb];
+                        if (n >= 2)
+                        {
+                            int    a1 = bl->iatoms[bb + 1];
+                            int    a2 = bl->iatoms[bb + 2];
+                            double r2 = 0.0, r;
+                            int    k;
+                            for (k = 0; k < 3; k++)
+                            {
+                                double dv = fr.x[a1][k] - fr.x[a2][k];
+                                double L  = fr.box[k][k];
+                                if (L > 0.0)
+                                {
+                                    while (dv >  0.5*L) dv -= L;
+                                    while (dv < -0.5*L) dv += L;
+                                }
+                                r2 += dv*dv;
+                            }
+                            r = sqrt(r2);
+                            {
+                                int ib = (int)((r - lo)/db);
+                                if (ib >= 0 && ib < nb)
+                                {
+                                    o->tblhist[ib]++;
+                                }
+                            }
+                        }
+                        bb += n + 1;
+                    }
+                }
+                continue;
+            }
+
             for (m = 0; m < ob.nmol; m++)
             {
                 rvec   xc;
@@ -2428,6 +2577,44 @@ int main(int argc, char *argv[])
             continue;
         }
 
+        if (o->obs == gcdOBS_TBOND)
+        {
+            char   tfn[1200];
+            FILE  *ft;
+            int    b;
+            double db  = (o->tblhi - o->tbllo)/o->tblnb;
+            double nfr = (o->grid.nsample > 0) ? (double)o->grid.nsample : 1.0;
+            long   tot = 0;
+            double mean = 0.0;
+            for (b = 0; b < o->tblnb; b++)
+            {
+                tot += o->tblhist[b];
+                mean += (o->tbllo + (b + 0.5)*db)*o->tblhist[b];
+            }
+            if (tot > 0)
+            {
+                mean /= (double)tot;
+            }
+            snprintf(tfn, sizeof(tfn), "%s.tbonds.dat", oprefix);
+            ft = fopen(tfn, "w");
+            if (ft == NULL)
+            {
+                gmx_fatal(FARGS, "cannot write %s", tfn);
+            }
+            fprintf(ft, "# topology bond length distribution (F_BONDS)\n");
+            fprintf(ft, "# nbonds_mean %.6g  mean_length(nm) %.6g\n",
+                    (double)tot/nfr, mean);
+            fprintf(ft, "# length(nm) count\n");
+            for (b = 0; b < o->tblnb; b++)
+            {
+                fprintf(ft, "%.6g %.10g\n", o->tbllo + (b + 0.5)*db,
+                        o->tblhist[b]/nfr);
+            }
+            fclose(ft);
+            fprintf(stderr, "wrote %s\n", tfn);
+            continue;
+        }
+
         switch (o->obs)
         {
             case gcdOBS_CHARGE:  label = "charge (e)";          break;
@@ -2671,6 +2858,10 @@ int main(int argc, char *argv[])
         if (outs[i].skacc != NULL)
         {
             sfree(outs[i].skacc);
+        }
+        if (outs[i].tblhist != NULL)
+        {
+            sfree(outs[i].tblhist);
         }
     }
     for (i = 0; i < nregion; i++)
