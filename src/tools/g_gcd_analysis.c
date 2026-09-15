@@ -50,6 +50,7 @@
 #include "gcd_analysis.h"
 
 #define GCD_MAXREGION 32
+#define GCD_MAXSHELL  8
 
 static const char *gcd_comp_xyz[3] = { "x", "y", "z" };
 
@@ -65,6 +66,10 @@ typedef struct {
     gcd_reduce_t  reduce;
     int           ndim;
     int           ncomp;
+    int           nshell;
+    double        shell_lo[GCD_MAXSHELL];
+    double        shell_hi[GCD_MAXSHELL];
+    char          shell_label[GCD_MAXSHELL][GCD_NAMELEN];
     gcd_axis_t    axis[GCD_MAXDIM];
     gcd_grid_t    grid;
     double       *den;      /* per-cell reference count (cn/bond) */
@@ -120,6 +125,27 @@ static int parse_dimspec(const char *s, gcd_axis_t *ax)
         k++;
     }
     return (k == 4) ? 0 : 1;
+}
+
+/* parse "lo:hi[:label]" for a pair shell */
+static int parse_shellspec(const char *s, double *lo, double *hi, char *label)
+{
+    char buf[128];
+    char *t;
+    int   k = 0;
+    strncpy(buf, s, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    label[0] = '\0';
+    t = strtok(buf, ":");
+    while (t != NULL && k < 3)
+    {
+        if (k == 0)      { *lo = atof(t); }
+        else if (k == 1) { *hi = atof(t); }
+        else             { strncpy(label, t, GCD_NAMELEN - 1); label[GCD_NAMELEN - 1] = '\0'; }
+        t = strtok(NULL, ":");
+        k++;
+    }
+    return (k >= 2) ? 0 : 1;
 }
 
 static void wrap_into_box(rvec x, const matrix box)
@@ -225,6 +251,8 @@ int main(int argc, char *argv[])
     int           have_sel = 0;
     int           need_pairs = 0;
     int          *paircounts = NULL;
+    int          *shellcount = NULL;
+    int           shellcount_alloc = 0;
     double       *mol_charge = NULL;
     double       *mol_mass = NULL;
 
@@ -335,6 +363,8 @@ int main(int argc, char *argv[])
     }
 
     /* ---------------- read config: regions and outputs ---------------- */
+    memset(outs, 0, sizeof(outs));
+    memset(regions, 0, sizeof(regions));
     fcfg = fopen(config, "r");
     if (fcfg == NULL)
     {
@@ -428,13 +458,46 @@ int main(int argc, char *argv[])
             {
                 gmx_fatal(FARGS, "unknown reduce '%s'", red);
             }
-            while ((tok = strtok_r(NULL, " \t\r\n", &save)) != NULL && nd < GCD_MAXDIM)
+            while ((tok = strtok_r(NULL, " \t\r\n", &save)) != NULL)
             {
-                if (parse_dimspec(tok, &outs[nout].axis[nd]) != 0)
+                if (strncmp(tok, "shell=", 6) == 0)
                 {
-                    gmx_fatal(FARGS, "bad dim spec '%s' in out '%s'", tok, name);
+                    double lo, hi;
+                    char   lab[GCD_NAMELEN];
+                    int    s = outs[nout].nshell;
+                    if (s >= GCD_MAXSHELL)
+                    {
+                        gmx_fatal(FARGS, "too many shells in out '%s'", name);
+                    }
+                    if (parse_shellspec(tok + 6, &lo, &hi, lab) != 0)
+                    {
+                        gmx_fatal(FARGS, "bad shell spec '%s' in out '%s'", tok, name);
+                    }
+                    outs[nout].shell_lo[s] = lo;
+                    outs[nout].shell_hi[s] = hi;
+                    if (lab[0] != '\0')
+                    {
+                        strncpy(outs[nout].shell_label[s], lab, GCD_NAMELEN - 1);
+                    }
+                    else
+                    {
+                        snprintf(outs[nout].shell_label[s], GCD_NAMELEN, "s%d", s);
+                    }
+                    outs[nout].shell_label[s][GCD_NAMELEN - 1] = '\0';
+                    outs[nout].nshell++;
                 }
-                nd++;
+                else if (nd < GCD_MAXDIM)
+                {
+                    if (parse_dimspec(tok, &outs[nout].axis[nd]) != 0)
+                    {
+                        gmx_fatal(FARGS, "bad dim spec '%s' in out '%s'", tok, name);
+                    }
+                    nd++;
+                }
+                else
+                {
+                    gmx_fatal(FARGS, "unexpected token '%s' in out '%s'", tok, name);
+                }
             }
             outs[nout].ndim = nd;
             nout++;
@@ -468,6 +531,14 @@ int main(int argc, char *argv[])
                 gmx_fatal(FARGS, "out '%s' needs a selection group (-sel)",
                           outs[i].name);
             }
+            if (outs[i].nshell == 0)
+            {
+                outs[i].shell_lo[0] = rmin;
+                outs[i].shell_hi[0] = rmax;
+                snprintf(outs[i].shell_label[0], GCD_NAMELEN, "all");
+                outs[i].nshell = 1;
+            }
+            outs[i].ncomp = outs[i].nshell;
         }
     }
     if (need_pairs)
@@ -512,9 +583,7 @@ int main(int argc, char *argv[])
         gcd_objects_frame(&ob, &fr, fr.box, (gcd_center_t)com);
         if (need_pairs)
         {
-            int samegrp = (sel != NULL && strcmp(ref, sel) == 0);
             gcd_objects_frame(&obsel, &fr, fr.box, (gcd_center_t)com);
-            gcd_pair_counts(&ob, &obsel, fr.box, rmin, rmax, samegrp, paircounts);
         }
 
         for (i = 0; i < nout; i++)
@@ -534,6 +603,30 @@ int main(int argc, char *argv[])
             {
                 gmx_fatal(FARGS, "out '%s' refers to unknown region '%s'",
                           o->name, o->region);
+            }
+
+            if (o->obs == gcdOBS_CN || o->obs == gcdOBS_BOND)
+            {
+                int  s;
+                int  samegrp = (sel != NULL && strcmp(ref, sel) == 0);
+                long need = (long)o->nshell*ob.nmol;
+                if (need > shellcount_alloc)
+                {
+                    if (shellcount != NULL)
+                    {
+                        sfree(shellcount);
+                    }
+                    snew(shellcount, need);
+                    shellcount_alloc = (int)need;
+                }
+                for (s = 0; s < o->nshell; s++)
+                {
+                    gcd_pair_counts(&ob, &obsel, fr.box,
+                                    o->shell_lo[s], o->shell_hi[s],
+                                    samegrp, paircounts);
+                    memcpy(&shellcount[(long)s*ob.nmol], paircounts,
+                           ob.nmol*sizeof(int));
+                }
             }
 
             for (m = 0; m < ob.nmol; m++)
@@ -585,10 +678,15 @@ int main(int argc, char *argv[])
 
                 if (o->obs == gcdOBS_CN || o->obs == gcdOBS_BOND)
                 {
+                    int s;
                     o->den[cell] += 1.0;
-                    val = (o->obs == gcdOBS_CN) ? (double)paircounts[m]
-                                                : (paircounts[m] > 0 ? 1.0 : 0.0);
-                    gcd_grid_accum(&o->grid, cell, acc_index, 0, val);
+                    for (s = 0; s < o->nshell; s++)
+                    {
+                        int c = shellcount[(long)s*ob.nmol + m];
+                        val = (o->obs == gcdOBS_CN) ? (double)c
+                                                    : (c > 0 ? 1.0 : 0.0);
+                        gcd_grid_accum(&o->grid, cell, acc_index, s, val);
+                    }
                 }
                 else if (o->obs == gcdOBS_DIPOLE || o->obs == gcdOBS_CURRENT)
                 {
@@ -642,7 +740,7 @@ int main(int argc, char *argv[])
         gcd_outdef_t *o = &outs[i];
         double        scale = 1.0;
         const char   *label = "count";
-        const char   *clab[3] = {NULL, NULL, NULL};
+        const char   *clab[GCD_MAXSHELL] = {NULL};
         char          note[128];
 
         switch (o->obs)
@@ -666,12 +764,20 @@ int main(int argc, char *argv[])
         if (o->obs == gcdOBS_CN || o->obs == gcdOBS_BOND)
         {
             long cell;
+            int  c;
             for (cell = 0; cell < o->grid.ncell; cell++)
             {
                 if (o->den[cell] > 0.0)
                 {
-                    o->grid.acc[cell] /= o->den[cell];
+                    for (c = 0; c < o->grid.ncomp; c++)
+                    {
+                        o->grid.acc[cell*o->grid.ncomp + c] /= o->den[cell];
+                    }
                 }
+            }
+            for (c = 0; c < o->ncomp; c++)
+            {
+                clab[c] = o->shell_label[c];
             }
             scale = 1.0;
         }
@@ -738,6 +844,10 @@ int main(int argc, char *argv[])
         gcd_objects_free(&obsel);
     }
     sfree(paircounts);
+    if (shellcount != NULL)
+    {
+        sfree(shellcount);
+    }
     sfree(mol_charge);
     sfree(mol_mass);
 
