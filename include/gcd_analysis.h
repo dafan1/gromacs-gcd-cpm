@@ -193,6 +193,10 @@ void gcd_coord_transform(gcd_coord_t c, const rvec x,
                          const double center[3], const double axis[3],
                          double out[3]);
 
+/* Per-axis periodicity used by the minimum-image helpers: 1 = periodic,
+ * 0 = non-periodic (e.g. the confined direction of a slit/channel). */
+extern int gcd_pbc[3];
+
 /* Count, for every molecule of set a, how many molecules of set b have their
  * center within [rmin, rmax) (minimum image).  counts must have a->nmol
  * entries.  exclude_same drops the self pair when a == b. */

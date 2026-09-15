@@ -501,7 +501,7 @@ static double cen_dist2(const rvec a, const rvec b, const matrix box)
     {
         double dx = a[k] - b[k];
         double L  = box[k][k];
-        if (L > 0.0)
+        if (gcd_pbc[k] && L > 0.0)
         {
             while (dx >  0.5*L) dx -= L;
             while (dx < -0.5*L) dx += L;
@@ -615,6 +615,7 @@ int main(int argc, char *argv[])
     static int    tbl_nb = 100;
     static char  *selgroups = NULL;
     static char  *selcutoffs = NULL;
+    static char  *periodic = NULL;
     static int    coords   = 0;
     static int    molmode  = 0;
     static int    atoms    = 0;
@@ -669,6 +670,8 @@ int main(int argc, char *argv[])
           "Comma-separated selection groups for the species observable" },
         { "-cutoff",  FALSE, etSTR,  {&selcutoffs},
           "Comma-separated cutoffs (nm) for -selgroups" },
+        { "-periodic", FALSE, etSTR, {&periodic},
+          "Periodic axes, e.g. 1,1,0 or x,y (unlisted axes are non-periodic)" },
         { "-config",  FALSE, etSTR,  {&config},
           "Config file with region/out declarations [gcd_analysis.cfg]" },
         { "-cen",     FALSE, etINT,  {&com},
@@ -776,6 +779,23 @@ int main(int argc, char *argv[])
 
     read_tps_conf(tps_file, title, &top, &ePBC, &xdum, NULL, box, TRUE);
     memset(&obsel, 0, sizeof(obsel));
+
+    /* per-axis periodicity for the minimum-image helpers */
+    if (periodic != NULL)
+    {
+        if (strchr(periodic, ',') != NULL)
+        {
+            sscanf(periodic, "%d,%d,%d", &gcd_pbc[0], &gcd_pbc[1], &gcd_pbc[2]);
+        }
+        else
+        {
+            gcd_pbc[0] = gcd_pbc[1] = gcd_pbc[2] = 0;
+            if (strchr(periodic, 'x') != NULL || strchr(periodic, 'X') != NULL) gcd_pbc[0] = 1;
+            if (strchr(periodic, 'y') != NULL || strchr(periodic, 'Y') != NULL) gcd_pbc[1] = 1;
+            if (strchr(periodic, 'z') != NULL || strchr(periodic, 'Z') != NULL) gcd_pbc[2] = 1;
+        }
+        fprintf(stderr, "Periodic axes: %d,%d,%d\n", gcd_pbc[0], gcd_pbc[1], gcd_pbc[2]);
+    }
 
     if (ndx_file == NULL)
     {
@@ -1482,7 +1502,7 @@ int main(int argc, char *argv[])
                                     {
                                         double dv = ob.x[aH][kk] - obsel.x[aA][kk];
                                         double L  = fr.box[kk][kk];
-                                        if (L > 0.0)
+                                        if (gcd_pbc[kk] && L > 0.0)
                                         {
                                             while (dv >  0.5*L) dv -= L;
                                             while (dv < -0.5*L) dv += L;
@@ -1654,7 +1674,7 @@ int main(int argc, char *argv[])
                             double prev = o->mtraj[((long)(acc_index - 1)*ob.nmol
                                                     + m)*3 + k];
                             double L = fr.box[k][k];
-                            if (L > 0.0)
+                            if (gcd_pbc[k] && L > 0.0)
                             {
                                 while (v - prev >  0.5*L) v -= L;
                                 while (v - prev < -0.5*L) v += L;
@@ -1805,7 +1825,7 @@ int main(int argc, char *argv[])
                         {
                             double dx = ob.cen[m][k] - obsel.cen[j][k];
                             double L  = fr.box[k][k];
-                            if (L > 0.0)
+                            if (gcd_pbc[k] && L > 0.0)
                             {
                                 while (dx >  0.5*L) dx -= L;
                                 while (dx < -0.5*L) dx += L;
@@ -1985,7 +2005,7 @@ int main(int argc, char *argv[])
                         {
                             double dx = ob.cen[m][k] - obsel.cen[j][k];
                             double L  = fr.box[k][k];
-                            if (L > 0.0)
+                            if (gcd_pbc[k] && L > 0.0)
                             {
                                 while (dx >  0.5*L) dx -= L;
                                 while (dx < -0.5*L) dx += L;
@@ -2008,7 +2028,7 @@ int main(int argc, char *argv[])
                                 {
                                     double dv = ob.x[aa][k] - obsel.x[bb][k];
                                     double L  = fr.box[k][k];
-                                    if (L > 0.0)
+                                    if (gcd_pbc[k] && L > 0.0)
                                     {
                                         while (dv >  0.5*L) dv -= L;
                                         while (dv < -0.5*L) dv += L;
@@ -2194,7 +2214,7 @@ int main(int argc, char *argv[])
                         {
                             double dv = ob.cen[m][k] - obsel.cen[j][k];
                             double L  = fr.box[k][k];
-                            if (L > 0.0)
+                            if (gcd_pbc[k] && L > 0.0)
                             {
                                 while (dv >  0.5*L) dv -= L;
                                 while (dv < -0.5*L) dv += L;
@@ -2256,7 +2276,7 @@ int main(int argc, char *argv[])
                                 {
                                     double dv = p[k] - ob.x[aa][k];
                                     double L  = fr.box[k][k];
-                                    if (L > 0.0)
+                                    if (gcd_pbc[k] && L > 0.0)
                                     {
                                         while (dv >  0.5*L) dv -= L;
                                         while (dv < -0.5*L) dv += L;
@@ -2320,7 +2340,7 @@ int main(int argc, char *argv[])
                             {
                                 double dv = fr.x[a1][k] - fr.x[a2][k];
                                 double L  = fr.box[k][k];
-                                if (L > 0.0)
+                                if (gcd_pbc[k] && L > 0.0)
                                 {
                                     while (dv >  0.5*L) dv -= L;
                                     while (dv < -0.5*L) dv += L;
@@ -2370,7 +2390,7 @@ int main(int argc, char *argv[])
                             {
                                 double dv = ob.cen[m][kk] - sgroups[k2].cen[j2][kk];
                                 double L  = fr.box[kk][kk];
-                                if (L > 0.0)
+                                if (gcd_pbc[kk] && L > 0.0)
                                 {
                                     while (dv >  0.5*L) dv -= L;
                                     while (dv < -0.5*L) dv += L;

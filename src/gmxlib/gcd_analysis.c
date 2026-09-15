@@ -32,6 +32,9 @@
 #define M_PI 3.14159265358979323846
 #endif
 
+/* Per-axis periodicity (1 = minimum image); set by the driver. */
+int gcd_pbc[3] = { 1, 1, 1 };
+
 /* ================================================================== */
 /* Small helpers                                                      */
 /* ================================================================== */
@@ -894,7 +897,7 @@ void gcd_pair_counts(const gcd_objects_t *a, const gcd_objects_t *b,
             {
                 double dx = a->cen[i][k] - b->cen[j][k];
                 double L  = box[k][k];
-                if (L > 0.0)
+                if (gcd_pbc[k] && L > 0.0)
                 {
                     while (dx >  0.5*L) dx -= L;
                     while (dx < -0.5*L) dx += L;
@@ -942,7 +945,7 @@ void gcd_pair_counts_cut(const gcd_objects_t *a, const gcd_objects_t *b,
             {
                 double dx = a->cen[i][k] - b->cen[j][k];
                 double L  = box[k][k];
-                if (L > 0.0)
+                if (gcd_pbc[k] && L > 0.0)
                 {
                     while (dx >  0.5*L) dx -= L;
                     while (dx < -0.5*L) dx += L;
