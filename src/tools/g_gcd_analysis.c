@@ -73,6 +73,10 @@ typedef struct {
     gcd_axis_t    axis[GCD_MAXDIM];
     gcd_grid_t    grid;
     double       *den;      /* per-cell reference count (cn/bond) */
+    /* survival state (reduce=survival) */
+    signed char  *sstate;   /* [nshell*nmol*s_alloc] */
+    int          *sbin;     /* [nmol*s_alloc] spatial cell or -1 */
+    int           s_alloc;  /* frames allocated */
 } gcd_outdef_t;
 
 static int parse_obs(const char *s, gcd_obs_t *o)
@@ -98,6 +102,7 @@ static int parse_reduce(const char *s, gcd_reduce_t *r)
     if (strcmp(s, "avg")  == 0) { *r = gcdRED_AVG;  return 0; }
     if (strcmp(s, "none") == 0) { *r = gcdRED_NONE; return 0; }
     if (strcmp(s, "acf")  == 0) { *r = gcdRED_ACF;  return 0; }
+    if (strcmp(s, "survival") == 0) { *r = gcdRED_SURVIVAL; return 0; }
     return 1;
 }
 
@@ -210,6 +215,79 @@ static void gcd_acf_from_grid(const gcd_grid_t *src, gcd_grid_t *dst, double dt)
             dst->acc[(long)lag*ncell + c] = (navail > 0) ? sum/navail : 0.0;
         }
     }
+}
+
+/* Compute the pair survival probability S(lag) per spatial cell and shell from
+ * the stored per-frame association state. */
+static void gcd_survival_from_state(const gcd_outdef_t *o, gcd_grid_t *dst,
+                                    int ntime, int nmol, double dt)
+{
+    int        maxlag = ntime/2;
+    long       spcell = o->grid.ncell;
+    int        nsh    = o->nshell;
+    gcd_axis_t ax[GCD_MAXDIM + 1];
+    int        d, lag, t, s, m;
+    long       bin;
+    double    *num = NULL, *den = NULL;
+
+    if (maxlag < 1)
+    {
+        maxlag = 1;
+    }
+    memset(ax, 0, sizeof(ax));
+    strncpy(ax[0].name, "lag", GCD_NAMELEN - 1);
+    ax[0].nbin = maxlag;
+    ax[0].low  = 0.0;
+    ax[0].up   = maxlag*dt;
+    for (d = 0; d < o->grid.ndim; d++)
+    {
+        ax[d + 1] = o->grid.axis[d];
+    }
+    gcd_grid_init(dst, o->grid.ndim + 1, ax, 0, 1, nsh);
+    dst->nsample = ntime;
+
+    snew(num, spcell*nsh);
+    snew(den, spcell*nsh);
+
+    for (lag = 0; lag < maxlag; lag++)
+    {
+        int navail = ntime - lag;
+        for (bin = 0; bin < spcell*nsh; bin++)
+        {
+            num[bin] = 0.0;
+            den[bin] = 0.0;
+        }
+        for (t = 0; t < navail; t++)
+        {
+            for (m = 0; m < nmol; m++)
+            {
+                int cell = o->sbin[m*o->s_alloc + t];
+                if (cell < 0)
+                {
+                    continue;
+                }
+                for (s = 0; s < nsh; s++)
+                {
+                    if (o->sstate[((long)s*nmol + m)*o->s_alloc + t])
+                    {
+                        long idx = (long)cell*nsh + s;
+                        den[idx] += 1.0;
+                        if (o->sstate[((long)s*nmol + m)*o->s_alloc + (t + lag)])
+                        {
+                            num[idx] += 1.0;
+                        }
+                    }
+                }
+            }
+        }
+        for (bin = 0; bin < spcell*nsh; bin++)
+        {
+            dst->acc[(long)lag*spcell*nsh + bin] =
+                (den[bin] > 0.0) ? num[bin]/den[bin] : 0.0;
+        }
+    }
+    sfree(num);
+    sfree(den);
 }
 
 int main(int argc, char *argv[])
@@ -572,9 +650,11 @@ int main(int argc, char *argv[])
         if (outs[i].obs == gcdOBS_CN || outs[i].obs == gcdOBS_BOND)
         {
             need_pairs = 1;
-            if (outs[i].reduce != gcdRED_AVG)
+            if (outs[i].reduce != gcdRED_AVG &&
+                outs[i].reduce != gcdRED_SURVIVAL)
             {
-                gmx_fatal(FARGS, "cn/bond support reduce=avg only (out '%s')",
+                gmx_fatal(FARGS,
+                          "cn/bond support reduce=avg or survival (out '%s')",
                           outs[i].name);
             }
             if (!have_sel)
@@ -590,6 +670,11 @@ int main(int argc, char *argv[])
                 outs[i].nshell = 1;
             }
             outs[i].ncomp = outs[i].nshell;
+        }
+        if (outs[i].reduce == gcdRED_SURVIVAL && outs[i].obs != gcdOBS_BOND)
+        {
+            gmx_fatal(FARGS, "reduce=survival currently supports bond only (out '%s')",
+                      outs[i].name);
         }
     }
     if (need_pairs)
@@ -679,6 +764,66 @@ int main(int argc, char *argv[])
                     memcpy(&shellcount[(long)s*ob.nmol], paircounts,
                            ob.nmol*sizeof(int));
                 }
+            }
+
+            if (o->reduce == gcdRED_SURVIVAL)
+            {
+                int s;
+                if (acc_index + 1 > o->s_alloc)
+                {
+                    int na = (o->s_alloc > 0) ? o->s_alloc : 64;
+                    while (na < acc_index + 1)
+                    {
+                        na *= 2;
+                    }
+                    if (o->sstate != NULL) sfree(o->sstate);
+                    if (o->sbin != NULL)   sfree(o->sbin);
+                    snew(o->sstate, (long)o->nshell*ob.nmol*na);
+                    snew(o->sbin,   (long)ob.nmol*na);
+                    o->s_alloc = na;
+                }
+                for (m = 0; m < ob.nmol; m++)
+                {
+                    rvec   xc;
+                    double coord[GCD_MAXDIM];
+                    long   cell = -1;
+                    int    d, k;
+                    for (k = 0; k < 3; k++)
+                    {
+                        xc[k] = ob.cen[m][k];
+                    }
+                    if (wrap)
+                    {
+                        wrap_into_box(xc, fr.box);
+                    }
+                    if (gcd_region_inside(reg, xc))
+                    {
+                        if (o->ndim > 0)
+                        {
+                            double c3[3];
+                            gcd_coord_transform((gcd_coord_t)coords, xc,
+                                                center, axis, c3);
+                            for (d = 0; d < o->ndim; d++)
+                            {
+                                int comp = gcd_axis_component((gcd_coord_t)coords,
+                                                              o->axis[d].name);
+                                coord[d] = c3[comp];
+                            }
+                            cell = gcd_grid_cell(&o->grid, coord);
+                        }
+                        else
+                        {
+                            cell = 0;
+                        }
+                    }
+                    o->sbin[m*o->s_alloc + acc_index] = (int)cell;
+                    for (s = 0; s < o->nshell; s++)
+                    {
+                        o->sstate[((long)s*ob.nmol + m)*o->s_alloc + acc_index] =
+                            (shellcount[(long)s*ob.nmol + m] > 0) ? 1 : 0;
+                    }
+                }
+                continue;
             }
 
             for (m = 0; m < ob.nmol; m++)
@@ -825,6 +970,27 @@ int main(int argc, char *argv[])
             continue;
         }
 
+        if (o->reduce == gcdRED_SURVIVAL)
+        {
+            gcd_grid_t dst;
+            double     dt = (acc_index > 1 && ftimes != NULL)
+                            ? ftimes[1] - ftimes[0] : 1.0;
+            int        c;
+            for (c = 0; c < o->nshell; c++)
+            {
+                clab[c] = o->shell_label[c];
+            }
+            gcd_survival_from_state(o, &dst, acc_index, ob.nmol, dt);
+            if (gcd_grid_write(&dst, outfn, "survival probability",
+                               clab, 1.0, note) != 0)
+            {
+                gmx_fatal(FARGS, "cannot write %s", outfn);
+            }
+            fprintf(stderr, "wrote %s\n", outfn);
+            gcd_grid_free(&dst);
+            continue;
+        }
+
         switch (o->obs)
         {
             case gcdOBS_CHARGE:  label = "charge (e)";          break;
@@ -914,6 +1080,14 @@ int main(int argc, char *argv[])
         if (outs[i].den != NULL)
         {
             sfree(outs[i].den);
+        }
+        if (outs[i].sstate != NULL)
+        {
+            sfree(outs[i].sstate);
+        }
+        if (outs[i].sbin != NULL)
+        {
+            sfree(outs[i].sbin);
         }
     }
     for (i = 0; i < nregion; i++)
