@@ -872,6 +872,43 @@ void gcd_coord_transform(gcd_coord_t c, const rvec x,
     }
 }
 
+void gcd_pair_counts(const gcd_objects_t *a, const gcd_objects_t *b,
+                     const matrix box, double rmin, double rmax,
+                     gmx_bool exclude_same, int counts[])
+{
+    int    i, j, k;
+    double rmin2 = rmin*rmin;
+    double rmax2 = rmax*rmax;
+
+    for (i = 0; i < a->nmol; i++)
+    {
+        counts[i] = 0;
+        for (j = 0; j < b->nmol; j++)
+        {
+            double d2 = 0.0;
+            if (exclude_same && a == b && i == j)
+            {
+                continue;
+            }
+            for (k = 0; k < 3; k++)
+            {
+                double dx = a->cen[i][k] - b->cen[j][k];
+                double L  = box[k][k];
+                if (L > 0.0)
+                {
+                    while (dx >  0.5*L) dx -= L;
+                    while (dx < -0.5*L) dx += L;
+                }
+                d2 += dx*dx;
+            }
+            if (d2 >= rmin2 && d2 < rmax2)
+            {
+                counts[i]++;
+            }
+        }
+    }
+}
+
 int gcd_axis_component(gcd_coord_t c, const char *name)
 {
     if (c == gcdCOORD_CART)

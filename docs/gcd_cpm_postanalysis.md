@@ -388,6 +388,8 @@ mdrun_d -s run -deffnm run -ntmpi 4 \
 | 观测量 `density/charge/mass/count` | ✅ |
 | 观测量 `dipole`（分子内 `q(r−r_com)`，三分量） | ✅ |
 | 观测量 `current`（`Σ q·v`，三分量，需轨迹含速度） | ✅ |
+| 观测量 `cn`（到 `-sel` 的配位数，`-rmin/-rmax`） | ✅ |
+| 观测量 `bond`（到 `-sel` 的缔合比例，多壳待加） | ✅ |
 | 多分量输出（`ncomp`，`.dat`/`.meta` 带 component 标签） | ✅ |
 
 验证（MXENE 10V_350K_7，前 3 帧）：
@@ -396,6 +398,7 @@ mdrun_d -s run -deffnm run -ntmpi 4 \
   （+602.16 e vs −301.86 e，符号随物种）。
 - 柱坐标二维输出 `rho_cyl`：20×140 网格，227 个非零单元。
 - `dipole`/`current` 三分量输出正确（`totd`/`totc` 与 z 剖面 `dip`/`cur`）。
+- `cn`/`bond`（`-ref CAT -sel ANI -rmax 0.5`）：阳离子配位数 ~2.7，缔合比例 1.0。
 
 编译：`cd build && make g_gcd_analysis -j8` → `build/src/tools/g_gcd_analysis_d`。
 
@@ -419,10 +422,11 @@ g_gcd_analysis_d -f run.trr -s run.tpr -n index.ndx \
 
 ### 待办（后续阶段）
 - P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
-- P2 续：其余观测量（efield/rdf/cn/bond/orient）与 reduction（acf/msd/survival）。
+- P2 续：其余观测量（efield/rdf/orient）与 reduction（acf/msd/survival）；bond 多壳
+  （CIP/SIP/AGG）、物种截断矩阵、团簇（连通分量）。
 - 偶极参考点选项 `-dipole-ref origin|com|interface`；current 的分子总电荷/原子两种口径。
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。
 - 局部分子参考系、跟随中心（`-cyl-center-group`）。
-- 拓扑键 / 几何缔合判据（§3.6）。
+- 拓扑键（`F_BONDS`）/ 几何缔合判据（§3.6）。
 - 在线模块 `gcd_analysis_onfly`（§6）。
 

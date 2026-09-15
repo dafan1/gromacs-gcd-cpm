@@ -67,6 +67,7 @@ typedef struct {
     int           ncomp;
     gcd_axis_t    axis[GCD_MAXDIM];
     gcd_grid_t    grid;
+    double       *den;      /* per-cell reference count (cn/bond) */
 } gcd_outdef_t;
 
 static int parse_obs(const char *s, gcd_obs_t *o)
@@ -77,6 +78,8 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "count")   == 0) { *o = gcdOBS_COUNT;   return 0; }
     if (strcmp(s, "dipole")  == 0) { *o = gcdOBS_DIPOLE;  return 0; }
     if (strcmp(s, "current") == 0) { *o = gcdOBS_CURRENT; return 0; }
+    if (strcmp(s, "cn")      == 0) { *o = gcdOBS_CN;      return 0; }
+    if (strcmp(s, "bond")    == 0) { *o = gcdOBS_BOND;    return 0; }
     return 1;
 }
 
@@ -143,9 +146,12 @@ int main(int argc, char *argv[])
     };
 
     static char  *ref      = NULL;
+    static char  *sel      = NULL;
     static char  *config   = NULL;
     static char  *oprefix  = NULL;
     static int    com      = 2;
+    static real   rmin     = 0.0;
+    static real   rmax     = 1.2;
     static int    coords   = 0;
     static int    molmode  = 0;
     static int    atoms    = 0;
@@ -159,6 +165,12 @@ int main(int argc, char *argv[])
     t_pargs pa[] = {
         { "-ref",     FALSE, etSTR,  {&ref},
           "Reference index group name (whole molecules are selected)" },
+        { "-sel",     FALSE, etSTR,  {&sel},
+          "Selection index group for cn/bond observables" },
+        { "-rmin",    FALSE, etREAL, {&rmin},
+          "Inner pair cutoff for cn/bond (nm) [0]" },
+        { "-rmax",    FALSE, etREAL, {&rmax},
+          "Outer pair cutoff for cn/bond (nm) [1.2]" },
         { "-config",  FALSE, etSTR,  {&config},
           "Config file with region/out declarations [gcd_analysis.cfg]" },
         { "-cen",     FALSE, etINT,  {&com},
@@ -209,6 +221,10 @@ int main(int argc, char *argv[])
     int          i, g;
 
     gcd_objects_t ob;
+    gcd_objects_t obsel;
+    int           have_sel = 0;
+    int           need_pairs = 0;
+    int          *paircounts = NULL;
     double       *mol_charge = NULL;
     double       *mol_mass = NULL;
 
@@ -237,6 +253,7 @@ int main(int argc, char *argv[])
     ndx_file = ftp2fn_null(efNDX, NFILE, fnm);
 
     read_tps_conf(tps_file, title, &top, &ePBC, &xdum, NULL, box, TRUE);
+    memset(&obsel, 0, sizeof(obsel));
 
     if (ndx_file == NULL)
     {
@@ -257,10 +274,10 @@ int main(int argc, char *argv[])
     }
 
     {
-        int nsel = grps->index[refgrp + 1] - grps->index[refgrp];
-        atom_id *sel = &grps->a[grps->index[refgrp]];
-        char errbuf[256];
-        if (gcd_objects_build(&ob, &top, nsel, sel,
+        int      nsel = grps->index[refgrp + 1] - grps->index[refgrp];
+        atom_id *selatoms = &grps->a[grps->index[refgrp]];
+        char     errbuf[256];
+        if (gcd_objects_build(&ob, &top, nsel, selatoms,
                               (gcd_molmode_t)molmode, atoms,
                               (gcd_partial_t)partial,
                               errbuf, sizeof(errbuf)) != 0)
@@ -269,6 +286,38 @@ int main(int argc, char *argv[])
         }
         fprintf(stderr, "Selected %d molecules (%d atoms, %d species)\n",
                 ob.nmol, ob.natoms, ob.nspecies);
+    }
+
+    if (sel != NULL)
+    {
+        int selgrp = -1;
+        for (g = 0; g < grps->nr; g++)
+        {
+            if (strcmp(gnames[g], sel) == 0)
+            {
+                selgrp = g;
+                break;
+            }
+        }
+        if (selgrp < 0)
+        {
+            gmx_fatal(FARGS, "selection group '%s' not found in %s", sel, ndx_file);
+        }
+        {
+            int      nsel = grps->index[selgrp + 1] - grps->index[selgrp];
+            atom_id *selatoms = &grps->a[grps->index[selgrp]];
+            char     errbuf[256];
+            if (gcd_objects_build(&obsel, &top, nsel, selatoms,
+                                  (gcd_molmode_t)molmode, atoms,
+                                  (gcd_partial_t)partial,
+                                  errbuf, sizeof(errbuf)) != 0)
+            {
+                gmx_fatal(FARGS, "selection object build failed: %s", errbuf);
+            }
+            have_sel = 1;
+            fprintf(stderr, "Selected %d selection molecules (%d atoms)\n",
+                    obsel.nmol, obsel.natoms);
+        }
     }
 
     snew(mol_charge, ob.nmol);
@@ -406,6 +455,24 @@ int main(int argc, char *argv[])
         {
             flags |= TRX_READ_V;
         }
+        if (outs[i].obs == gcdOBS_CN || outs[i].obs == gcdOBS_BOND)
+        {
+            need_pairs = 1;
+            if (outs[i].reduce != gcdRED_AVG)
+            {
+                gmx_fatal(FARGS, "cn/bond support reduce=avg only (out '%s')",
+                          outs[i].name);
+            }
+            if (!have_sel)
+            {
+                gmx_fatal(FARGS, "out '%s' needs a selection group (-sel)",
+                          outs[i].name);
+            }
+        }
+    }
+    if (need_pairs)
+    {
+        snew(paircounts, ob.nmol);
     }
 
     /* ---------------- init grids (time axis grows dynamically) -------- */
@@ -416,6 +483,10 @@ int main(int argc, char *argv[])
                           keep_time, 1, outs[i].ncomp) != 0)
         {
             gmx_fatal(FARGS, "grid init failed for out '%s'", outs[i].name);
+        }
+        if (outs[i].obs == gcdOBS_CN || outs[i].obs == gcdOBS_BOND)
+        {
+            snew(outs[i].den, outs[i].grid.ncell);
         }
     }
 
@@ -439,6 +510,12 @@ int main(int argc, char *argv[])
         }
 
         gcd_objects_frame(&ob, &fr, fr.box, (gcd_center_t)com);
+        if (need_pairs)
+        {
+            int samegrp = (sel != NULL && strcmp(ref, sel) == 0);
+            gcd_objects_frame(&obsel, &fr, fr.box, (gcd_center_t)com);
+            gcd_pair_counts(&ob, &obsel, fr.box, rmin, rmax, samegrp, paircounts);
+        }
 
         for (i = 0; i < nout; i++)
         {
@@ -506,7 +583,14 @@ int main(int argc, char *argv[])
                     cell = 0;
                 }
 
-                if (o->obs == gcdOBS_DIPOLE || o->obs == gcdOBS_CURRENT)
+                if (o->obs == gcdOBS_CN || o->obs == gcdOBS_BOND)
+                {
+                    o->den[cell] += 1.0;
+                    val = (o->obs == gcdOBS_CN) ? (double)paircounts[m]
+                                                : (paircounts[m] > 0 ? 1.0 : 0.0);
+                    gcd_grid_accum(&o->grid, cell, acc_index, 0, val);
+                }
+                else if (o->obs == gcdOBS_DIPOLE || o->obs == gcdOBS_CURRENT)
                 {
                     double vec[3] = {0.0, 0.0, 0.0};
                     int    aa, kk;
@@ -568,6 +652,8 @@ int main(int argc, char *argv[])
             case gcdOBS_DENSITY: label = "density (1/nm^3)";    break;
             case gcdOBS_DIPOLE:  label = "dipole (e*nm)";       break;
             case gcdOBS_CURRENT: label = "current (e*nm/ps)";   break;
+            case gcdOBS_CN:      label = "coordination number"; break;
+            case gcdOBS_BOND:    label = "bond fraction";       break;
             default:             label = "count";               break;
         }
         if (o->ncomp == 3)
@@ -577,7 +663,19 @@ int main(int argc, char *argv[])
             clab[2] = gcd_comp_xyz[2];
         }
 
-        if (o->obs == gcdOBS_DENSITY && coords == gcdCOORD_CART)
+        if (o->obs == gcdOBS_CN || o->obs == gcdOBS_BOND)
+        {
+            long cell;
+            for (cell = 0; cell < o->grid.ncell; cell++)
+            {
+                if (o->den[cell] > 0.0)
+                {
+                    o->grid.acc[cell] /= o->den[cell];
+                }
+            }
+            scale = 1.0;
+        }
+        else if (o->obs == gcdOBS_DENSITY && coords == gcdCOORD_CART)
         {
             double dV = 1.0;
             int    d, k;
@@ -625,12 +723,21 @@ int main(int argc, char *argv[])
     for (i = 0; i < nout; i++)
     {
         gcd_grid_free(&outs[i].grid);
+        if (outs[i].den != NULL)
+        {
+            sfree(outs[i].den);
+        }
     }
     for (i = 0; i < nregion; i++)
     {
         gcd_region_free(regions[i].reg);
     }
     gcd_objects_free(&ob);
+    if (have_sel)
+    {
+        gcd_objects_free(&obsel);
+    }
+    sfree(paircounts);
     sfree(mol_charge);
     sfree(mol_mass);
 

@@ -67,7 +67,9 @@ typedef enum {
     gcdOBS_MASS,         /* mass density                   */
     gcdOBS_COUNT,        /* raw count (no volume norm)     */
     gcdOBS_DIPOLE,       /* molecular dipole q*(r-rcom), vector */
-    gcdOBS_CURRENT       /* charge-weighted velocity q*v, vector */
+    gcdOBS_CURRENT,      /* charge-weighted velocity q*v, vector */
+    gcdOBS_CN,           /* coordination number to -sel, scalar */
+    gcdOBS_BOND          /* association fraction to -sel, scalar */
 } gcd_obs_t;
 
 typedef enum {
@@ -173,6 +175,13 @@ gmx_bool       gcd_region_inside(const gcd_regnode_t *n, const rvec x);
 void gcd_coord_transform(gcd_coord_t c, const rvec x,
                          const double center[3], const double axis[3],
                          double out[3]);
+
+/* Count, for every molecule of set a, how many molecules of set b have their
+ * center within [rmin, rmax) (minimum image).  counts must have a->nmol
+ * entries.  exclude_same drops the self pair when a == b. */
+void gcd_pair_counts(const gcd_objects_t *a, const gcd_objects_t *b,
+                     const matrix box, double rmin, double rmax,
+                     gmx_bool exclude_same, int counts[]);
 
 /* Grid handling. */
 int  gcd_grid_init(gcd_grid_t *g, int ndim, const gcd_axis_t *axis,
