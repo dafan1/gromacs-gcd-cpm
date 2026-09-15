@@ -536,6 +536,7 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
 | 观测量 `freevol`（探针格点法的自由体积分数，`-dx/-probe/-ratom`） | ✅ |
 | `bond` 角度判据（D–H···A，`-pD/-pH/-pA/-bondangle`，HB 即特例） | ✅ |
 | 观测量 `tbond`（拓扑键/约束长度分布，`F_BONDS/F_CONSTR`） | ✅ |
+| 观测量 `species`（溶剂化物种：配位组合标签统计，`-selgroups/-cutoff`） | ✅ |
 | `cn`/`bond` 物种截断矩阵（配置 `cutoff <spA> <spB> <r>`） | ✅ |
 
 验证（MXENE 10V_350K_7，前 3 帧）：
@@ -570,6 +571,8 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
   ~0.79–1.0（HB 只是 `bond` 的特例，统一判据见 §3.6）。
 - `tbond`：拓扑键/约束长度分布（`F_BONDS/F_CONSTR/F_CONSTRNC`）；MXENE 中找到 1 条、
   平均长 0.305 nm（该体系 topol 无 `[bonds]`，故主要来自约束）。
+- `species`（`-ref CAT -selgroups ANI -cutoff 0.5`）：按配位组合打标签统计，峰在
+  `CAT(ANI)2`/`CAT(ANI)3`（与 CN≈2.7 一致）。
 - `rdf`（CAT 周围 ANI）：r<0.37 nm 为 0（排除体积），r≈0.46 nm 处第一配位峰 g≈4.0，
   之后振荡趋近 1；`rdfz` 输出 (r × z) 二维。
 - `orient`（CAT，`-pA1 0 -pA2 1 -pA3 2 -orient 1`）：P(angle) 对 36 个角度 bin

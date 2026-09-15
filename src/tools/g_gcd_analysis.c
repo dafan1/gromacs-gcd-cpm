@@ -96,6 +96,10 @@ typedef struct {
     long         *tblhist;
     int           tblnb;
     double        tbllo, tblhi;
+    /* solvation species (obs=species) */
+    char        (*sp_names)[128];
+    long         *sp_counts;
+    int           sp_n;
 } gcd_outdef_t;
 
 static int parse_obs(const char *s, gcd_obs_t *o)
@@ -119,6 +123,7 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "rdf2d")   == 0) { *o = gcdOBS_RDF2D;   return 0; }
     if (strcmp(s, "freevol") == 0) { *o = gcdOBS_FREEVOL; return 0; }
     if (strcmp(s, "tbond")   == 0) { *o = gcdOBS_TBOND;   return 0; }
+    if (strcmp(s, "species") == 0) { *o = gcdOBS_SPECIES; return 0; }
     return 1;
 }
 
@@ -608,6 +613,8 @@ int main(int argc, char *argv[])
     static real   bondangle = 0.0;
     static real   tbl_lo = 0.0, tbl_hi = 1.0;
     static int    tbl_nb = 100;
+    static char  *selgroups = NULL;
+    static char  *selcutoffs = NULL;
     static int    coords   = 0;
     static int    molmode  = 0;
     static int    atoms    = 0;
@@ -658,6 +665,10 @@ int main(int argc, char *argv[])
           "Topology bond length histogram upper bound (nm) [1]" },
         { "-tblnb",   FALSE, etINT,  {&tbl_nb},
           "Topology bond length histogram bins [100]" },
+        { "-selgroups", FALSE, etSTR, {&selgroups},
+          "Comma-separated selection groups for the species observable" },
+        { "-cutoff",  FALSE, etSTR,  {&selcutoffs},
+          "Comma-separated cutoffs (nm) for -selgroups" },
         { "-config",  FALSE, etSTR,  {&config},
           "Config file with region/out declarations [gcd_analysis.cfg]" },
         { "-cen",     FALSE, etINT,  {&com},
@@ -719,6 +730,10 @@ int main(int argc, char *argv[])
 
     gcd_objects_t ob;
     gcd_objects_t obsel;
+    gcd_objects_t sgroups[GCD_MAXSEL];
+    int           nsgroup = 0;
+    double        sgroup_cut[GCD_MAXSEL];
+    char          sgroup_names[GCD_MAXSEL][GCD_NAMELEN];
     int           have_sel = 0;
     int           need_pairs = 0;
     int          *paircounts = NULL;
@@ -1038,6 +1053,68 @@ int main(int argc, char *argv[])
         }
     }
 
+    /* additional selection groups for the species observable */
+    {
+        int need_species = 0;
+        for (i = 0; i < nout; i++)
+        {
+            if (outs[i].obs == gcdOBS_SPECIES)
+            {
+                need_species = 1;
+            }
+        }
+        if (need_species)
+        {
+            char *names = NULL, *cuts = NULL;
+            char *tok, *save;
+            snew(names, strlen(selgroups) + 1);
+            snew(cuts,  strlen(selcutoffs) + 1);
+            strcpy(names, selgroups);
+            strcpy(cuts,  selcutoffs);
+            tok = strtok_r(names, ",", &save);
+            while (tok != NULL && nsgroup < GCD_MAXSEL)
+            {
+                int gidx = -1, gg;
+                for (gg = 0; gg < grps->nr; gg++)
+                {
+                    if (strcmp(gnames[gg], tok) == 0) { gidx = gg; break; }
+                }
+                if (gidx < 0)
+                {
+                    gmx_fatal(FARGS, "species group '%s' not found", tok);
+                }
+                {
+                    int      nsel = grps->index[gidx+1] - grps->index[gidx];
+                    atom_id *sa   = &grps->a[grps->index[gidx]];
+                    char     errbuf[256];
+                    strncpy(sgroup_names[nsgroup], tok, GCD_NAMELEN - 1);
+                    sgroup_names[nsgroup][GCD_NAMELEN - 1] = '\0';
+                    if (gcd_objects_build(&sgroups[nsgroup], &top, nsel, sa,
+                                          (gcd_molmode_t)molmode, atoms,
+                                          (gcd_partial_t)partial,
+                                          errbuf, sizeof(errbuf)) != 0)
+                    {
+                        gmx_fatal(FARGS, "species group build failed: %s", errbuf);
+                    }
+                }
+                nsgroup++;
+                tok = strtok_r(NULL, ",", &save);
+            }
+            {
+                char *csave;
+                tok = strtok_r(cuts, ",", &csave);
+                for (i = 0; i < nsgroup; i++)
+                {
+                    sgroup_cut[i] = (tok != NULL) ? atof(tok) : rmax;
+                    tok = strtok_r(NULL, ",", &csave);
+                }
+            }
+            sfree(names);
+            sfree(cuts);
+            fprintf(stderr, "Species: %d selection groups\n", nsgroup);
+        }
+    }
+
     if (nout == 0)
     {
         gmx_fatal(FARGS, "no 'out' declarations in %s", config);
@@ -1177,6 +1254,19 @@ int main(int argc, char *argv[])
                           outs[i].name);
             }
         }
+        if (outs[i].obs == gcdOBS_SPECIES)
+        {
+            if (outs[i].reduce != gcdRED_AVG)
+            {
+                gmx_fatal(FARGS, "species supports reduce=avg only (out '%s')",
+                          outs[i].name);
+            }
+            if (selgroups == NULL || selcutoffs == NULL)
+            {
+                gmx_fatal(FARGS, "species needs -selgroups and -cutoff (out '%s')",
+                          outs[i].name);
+            }
+        }
         if (outs[i].obs == gcdOBS_RDF)
         {
             need_pairs = 1;
@@ -1296,6 +1386,12 @@ int main(int argc, char *argv[])
             outs[i].tbllo = tbl_lo;
             outs[i].tblhi = tbl_hi;
             snew(outs[i].tblhist, tbl_nb);
+        }
+        else if (outs[i].obs == gcdOBS_SPECIES)
+        {
+            snew(outs[i].sp_names, 256);
+            snew(outs[i].sp_counts, 256);
+            outs[i].sp_n = 0;
         }
     }
 
@@ -2246,6 +2342,69 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            if (o->obs == gcdOBS_SPECIES)
+            {
+                int k2;
+                for (k2 = 0; k2 < nsgroup; k2++)
+                {
+                    gcd_objects_frame(&sgroups[k2], &fr, fr.box, (gcd_center_t)com);
+                }
+                for (m = 0; m < ob.nmol; m++)
+                {
+                    char label[256];
+                    int  pos = 0;
+                    rvec xc;
+                    int  kk;
+                    for (kk = 0; kk < 3; kk++) xc[kk] = ob.cen[m][kk];
+                    if (wrap) wrap_into_box(xc, fr.box);
+                    if (!gcd_region_inside(reg, xc)) continue;
+                    pos += snprintf(label + pos, sizeof(label) - pos, "%s", ref);
+                    for (k2 = 0; k2 < nsgroup; k2++)
+                    {
+                        int    cnt = 0, j2;
+                        double c2 = sgroup_cut[k2]*sgroup_cut[k2];
+                        for (j2 = 0; j2 < sgroups[k2].nmol; j2++)
+                        {
+                            double d2 = 0.0;
+                            for (kk = 0; kk < 3; kk++)
+                            {
+                                double dv = ob.cen[m][kk] - sgroups[k2].cen[j2][kk];
+                                double L  = fr.box[kk][kk];
+                                if (L > 0.0)
+                                {
+                                    while (dv >  0.5*L) dv -= L;
+                                    while (dv < -0.5*L) dv += L;
+                                }
+                                d2 += dv*dv;
+                            }
+                            if (d2 < c2) cnt++;
+                        }
+                        pos += snprintf(label + pos, sizeof(label) - pos,
+                                        "(%s)%d", sgroup_names[k2], cnt);
+                    }
+                    {
+                        int si, found = -1;
+                        for (si = 0; si < o->sp_n; si++)
+                        {
+                            if (strcmp(o->sp_names[si], label) == 0)
+                            {
+                                found = si;
+                                break;
+                            }
+                        }
+                        if (found < 0 && o->sp_n < 256)
+                        {
+                            strncpy(o->sp_names[o->sp_n], label, 127);
+                            o->sp_names[o->sp_n][127] = '\0';
+                            found = o->sp_n;
+                            o->sp_n++;
+                        }
+                        if (found >= 0) o->sp_counts[found]++;
+                    }
+                }
+                continue;
+            }
+
             for (m = 0; m < ob.nmol; m++)
             {
                 rvec   xc;
@@ -2615,6 +2774,30 @@ int main(int argc, char *argv[])
             continue;
         }
 
+        if (o->obs == gcdOBS_SPECIES)
+        {
+            char   sfn[1200];
+            FILE  *fs;
+            int    si;
+            double nfr = (o->grid.nsample > 0) ? (double)o->grid.nsample : 1.0;
+            snprintf(sfn, sizeof(sfn), "%s.species.dat", oprefix);
+            fs = fopen(sfn, "w");
+            if (fs == NULL)
+            {
+                gmx_fatal(FARGS, "cannot write %s", sfn);
+            }
+            fprintf(fs, "# solvation species (reference group %s)\n", ref);
+            fprintf(fs, "# nframes %ld  nsgroup %d\n", o->grid.nsample, nsgroup);
+            fprintf(fs, "# species mean_count\n");
+            for (si = 0; si < o->sp_n; si++)
+            {
+                fprintf(fs, "%s %.10g\n", o->sp_names[si], o->sp_counts[si]/nfr);
+            }
+            fclose(fs);
+            fprintf(stderr, "wrote %s\n", sfn);
+            continue;
+        }
+
         switch (o->obs)
         {
             case gcdOBS_CHARGE:  label = "charge (e)";          break;
@@ -2863,6 +3046,14 @@ int main(int argc, char *argv[])
         {
             sfree(outs[i].tblhist);
         }
+        if (outs[i].sp_names != NULL)
+        {
+            sfree(outs[i].sp_names);
+        }
+        if (outs[i].sp_counts != NULL)
+        {
+            sfree(outs[i].sp_counts);
+        }
     }
     for (i = 0; i < nregion; i++)
     {
@@ -2872,6 +3063,10 @@ int main(int argc, char *argv[])
     if (have_sel)
     {
         gcd_objects_free(&obsel);
+    }
+    for (i = 0; i < nsgroup; i++)
+    {
+        gcd_objects_free(&sgroups[i]);
     }
     sfree(paircounts);
     if (shellcount != NULL)

@@ -80,7 +80,8 @@ typedef enum {
     gcdOBS_SK,           /* in-plane partial structure factor S(k) */
     gcdOBS_RDF2D,        /* 2D pair distribution g(R,H) */
     gcdOBS_FREEVOL,      /* free-volume fraction from probe sampling */
-    gcdOBS_TBOND         /* topology bond length distribution (F_BONDS) */
+    gcdOBS_TBOND,        /* topology bond length distribution (F_BONDS) */
+    gcdOBS_SPECIES       /* solvation species (coordination combination) */
 } gcd_obs_t;
 
 typedef enum {
