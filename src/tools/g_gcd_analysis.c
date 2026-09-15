@@ -86,6 +86,9 @@ typedef struct {
     /* msd state (reduce=msd) */
     double       *mtraj;    /* [nmol*3*s_alloc] unwrapped centers */
     int          *mbin;     /* [nmol*s_alloc] spatial cell or -1 */
+    /* cluster histogram (obs=cluster) */
+    long         *clhist;
+    int           clmax;
 } gcd_outdef_t;
 
 static int parse_obs(const char *s, gcd_obs_t *o)
@@ -104,6 +107,7 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "velocity") == 0) { *o = gcdOBS_VELOCITY; return 0; }
     if (strcmp(s, "energy")  == 0) { *o = gcdOBS_ENERGY;  return 0; }
     if (strcmp(s, "force")   == 0) { *o = gcdOBS_FORCE;   return 0; }
+    if (strcmp(s, "cluster") == 0) { *o = gcdOBS_CLUSTER; return 0; }
     return 1;
 }
 
@@ -452,6 +456,44 @@ static void gcd_vacf_from_traj(const gcd_outdef_t *o, gcd_grid_t *dst,
     sfree(den);
 }
 
+static int uf_find(int *p, int x)
+{
+    while (p[x] != x)
+    {
+        p[x] = p[p[x]];
+        x = p[x];
+    }
+    return x;
+}
+
+static void uf_union(int *p, int a, int b)
+{
+    a = uf_find(p, a);
+    b = uf_find(p, b);
+    if (a != b)
+    {
+        p[a] = b;
+    }
+}
+
+static double cen_dist2(const rvec a, const rvec b, const matrix box)
+{
+    int    k;
+    double d2 = 0.0;
+    for (k = 0; k < 3; k++)
+    {
+        double dx = a[k] - b[k];
+        double L  = box[k][k];
+        if (L > 0.0)
+        {
+            while (dx >  0.5*L) dx -= L;
+            while (dx < -0.5*L) dx += L;
+        }
+        d2 += dx*dx;
+    }
+    return d2;
+}
+
 int main(int argc, char *argv[])
 {
     const char *desc[] = {
@@ -560,6 +602,8 @@ int main(int argc, char *argv[])
     int          *paircounts = NULL;
     int          *shellcount = NULL;
     int           shellcount_alloc = 0;
+    int          *uf_parent = NULL, *uf_size = NULL;
+    int           uf_alloc = 0;
     double       *ftimes = NULL;
     int           ftimes_alloc = 0;
     gcd_cutdef_t  cuts[64];
@@ -941,6 +985,18 @@ int main(int argc, char *argv[])
             }
             outs[i].ncomp = 2;
         }
+        if (outs[i].obs == gcdOBS_CLUSTER)
+        {
+            if (have_sel)
+            {
+                need_pairs = 1;
+            }
+            if (outs[i].reduce != gcdRED_AVG)
+            {
+                gmx_fatal(FARGS, "cluster supports reduce=avg only (out '%s')",
+                          outs[i].name);
+            }
+        }
         if (outs[i].obs == gcdOBS_RDF)
         {
             need_pairs = 1;
@@ -1021,6 +1077,12 @@ int main(int argc, char *argv[])
         else if (outs[i].obs == gcdOBS_ENERGY)
         {
             snew(outs[i].den, outs[i].grid.ncell);
+        }
+        else if (outs[i].obs == gcdOBS_CLUSTER)
+        {
+            int N = ob.nmol + ((sel != NULL && strcmp(ref, sel) != 0) ? obsel.nmol : 0);
+            outs[i].clmax = N;
+            snew(outs[i].clhist, N + 1);
         }
     }
 
@@ -1600,6 +1662,74 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            if (o->obs == gcdOBS_CLUSTER)
+            {
+                int use_sel = (sel != NULL && strcmp(ref, sel) != 0);
+                int N = ob.nmol + (use_sel ? obsel.nmol : 0);
+                int i2, j2, q;
+                double r2cut = rmax*rmax;
+
+                if (N > uf_alloc)
+                {
+                    if (uf_parent != NULL) sfree(uf_parent);
+                    if (uf_size != NULL)   sfree(uf_size);
+                    snew(uf_parent, N);
+                    snew(uf_size, N);
+                    uf_alloc = N;
+                }
+                for (q = 0; q < N; q++)
+                {
+                    uf_parent[q] = q;
+                    uf_size[q]   = 0;
+                }
+                for (i2 = 0; i2 < ob.nmol; i2++)
+                {
+                    for (j2 = i2 + 1; j2 < ob.nmol; j2++)
+                    {
+                        if (cen_dist2(ob.cen[i2], ob.cen[j2], fr.box) < r2cut)
+                        {
+                            uf_union(uf_parent, i2, j2);
+                        }
+                    }
+                }
+                if (use_sel)
+                {
+                    for (i2 = 0; i2 < ob.nmol; i2++)
+                    {
+                        for (j2 = 0; j2 < obsel.nmol; j2++)
+                        {
+                            if (cen_dist2(ob.cen[i2], obsel.cen[j2], fr.box) < r2cut)
+                            {
+                                uf_union(uf_parent, i2, ob.nmol + j2);
+                            }
+                        }
+                    }
+                    for (i2 = 0; i2 < obsel.nmol; i2++)
+                    {
+                        for (j2 = i2 + 1; j2 < obsel.nmol; j2++)
+                        {
+                            if (cen_dist2(obsel.cen[i2], obsel.cen[j2], fr.box) < r2cut)
+                            {
+                                uf_union(uf_parent, ob.nmol + i2, ob.nmol + j2);
+                            }
+                        }
+                    }
+                }
+                for (q = 0; q < N; q++)
+                {
+                    uf_size[uf_find(uf_parent, q)]++;
+                }
+                for (q = 0; q < N; q++)
+                {
+                    if (uf_size[q] > 0 && o->clhist != NULL &&
+                        uf_size[q] <= o->clmax)
+                    {
+                        o->clhist[uf_size[q]]++;
+                    }
+                }
+                continue;
+            }
+
             for (m = 0; m < ob.nmol; m++)
             {
                 rvec   xc;
@@ -1820,6 +1950,31 @@ int main(int argc, char *argv[])
             continue;
         }
 
+        if (o->obs == gcdOBS_CLUSTER)
+        {
+            char   cfn[1200];
+            FILE  *fc;
+            int    s;
+            double nfr = (o->grid.nsample > 0) ? (double)o->grid.nsample : 1.0;
+            snprintf(cfn, sizeof(cfn), "%s.clusters.dat", oprefix);
+            fc = fopen(cfn, "w");
+            if (fc == NULL)
+            {
+                gmx_fatal(FARGS, "cannot write %s", cfn);
+            }
+            fprintf(fc, "# g_gcd_analysis cluster size distribution\n");
+            fprintf(fc, "# nframes %ld  N %d  cutoff %.4g\n",
+                    o->grid.nsample, o->clmax, (double)rmax);
+            fprintf(fc, "# size mean_count\n");
+            for (s = 1; s <= o->clmax; s++)
+            {
+                fprintf(fc, "%d %.10g\n", s, o->clhist[s]/nfr);
+            }
+            fclose(fc);
+            fprintf(stderr, "wrote %s\n", cfn);
+            continue;
+        }
+
         switch (o->obs)
         {
             case gcdOBS_CHARGE:  label = "charge (e)";          break;
@@ -2005,6 +2160,10 @@ int main(int argc, char *argv[])
         {
             sfree(outs[i].mbin);
         }
+        if (outs[i].clhist != NULL)
+        {
+            sfree(outs[i].clhist);
+        }
     }
     for (i = 0; i < nregion; i++)
     {
@@ -2019,6 +2178,14 @@ int main(int argc, char *argv[])
     if (shellcount != NULL)
     {
         sfree(shellcount);
+    }
+    if (uf_parent != NULL)
+    {
+        sfree(uf_parent);
+    }
+    if (uf_size != NULL)
+    {
+        sfree(uf_size);
     }
     if (ftimes != NULL)
     {

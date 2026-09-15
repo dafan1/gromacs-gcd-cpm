@@ -75,7 +75,8 @@ typedef enum {
     gcdOBS_ORIENT,       /* molecular orientation angle distribution */
     gcdOBS_VELOCITY,     /* weighted velocity centre (VACF with acf) */
     gcdOBS_ENERGY,       /* LJ + Coulomb interaction energy to -sel */
-    gcdOBS_FORCE         /* weighted force centre */
+    gcdOBS_FORCE,        /* weighted force centre */
+    gcdOBS_CLUSTER       /* connected-component cluster size distribution */
 } gcd_obs_t;
 
 typedef enum {
