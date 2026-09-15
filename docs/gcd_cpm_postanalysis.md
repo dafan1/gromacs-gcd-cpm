@@ -530,6 +530,7 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
 | 观测量 `energy`（到 `-sel` 的 LJ+Coul 分 bin，`-D` 介电常数） | ✅ |
 | 观测量 `force`（加权力中心，三分量） | ✅ |
 | 观测量 `cluster`（连通分量团簇尺寸分布，`<o>.clusters.dat`） | ✅ |
+| 观测量 `sk`（面内偏结构因子 S(k)，`-kmax/-kdim`） | ✅ |
 | `cn`/`bond` 物种截断矩阵（配置 `cutoff <spA> <spB> <r>`） | ✅ |
 
 验证（MXENE 10V_350K_7，前 3 帧）：
@@ -554,6 +555,8 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
 - `force`（CAT）：逐 z-bin 的平均力 Fx/Fy/Fz（kJ/mol/nm）。
 - `cluster`（CAT+ANI，`-rmax 0.5`）：团簇尺寸分布（并查集连通分量），27 种尺寸、
   最大团簇 664/1544（渗流网络），单体 26、二聚 12。注意 O(N²) 每帧。
+- `sk`（CAT-ANI，`-kmax 3 -kdim 2`）：面内偏结构因子；k=0 时 S=Na·Nb，非零 k 有结构；
+  输出 `<o>.sk2d.dat`（kx,ky,S）与 `<o>.sk.dat`（径向平均）。MXENE 面内盒子小、k 网格较粗。
 - `rdf`（CAT 周围 ANI）：r<0.37 nm 为 0（排除体积），r≈0.46 nm 处第一配位峰 g≈4.0，
   之后振荡趋近 1；`rdfz` 输出 (r × z) 二维。
 - `orient`（CAT，`-pA1 0 -pA2 1 -pA3 2 -orient 1`）：P(angle) 对 36 个角度 bin

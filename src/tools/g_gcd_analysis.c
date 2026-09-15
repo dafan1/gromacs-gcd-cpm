@@ -89,6 +89,9 @@ typedef struct {
     /* cluster histogram (obs=cluster) */
     long         *clhist;
     int           clmax;
+    /* structure factor (obs=sk) */
+    int           knx, kny;
+    double       *skacc;
 } gcd_outdef_t;
 
 static int parse_obs(const char *s, gcd_obs_t *o)
@@ -108,6 +111,7 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "energy")  == 0) { *o = gcdOBS_ENERGY;  return 0; }
     if (strcmp(s, "force")   == 0) { *o = gcdOBS_FORCE;   return 0; }
     if (strcmp(s, "cluster") == 0) { *o = gcdOBS_CLUSTER; return 0; }
+    if (strcmp(s, "sk")      == 0) { *o = gcdOBS_SK;      return 0; }
     return 1;
 }
 
@@ -510,6 +514,8 @@ int main(int argc, char *argv[])
     static real   rmin     = 0.0;
     static real   rmax     = 1.2;
     static real   epsilon  = 1.0;
+    static real   kmax     = 3.0;
+    static int    kdim     = 2;
     static int    coords   = 0;
     static int    molmode  = 0;
     static int    atoms    = 0;
@@ -536,6 +542,10 @@ int main(int argc, char *argv[])
           "Outer pair cutoff for cn/bond/energy (nm) [1.2]" },
         { "-D",       FALSE, etREAL, {&epsilon},
           "Dielectric constant for the energy Coulomb term [1]" },
+        { "-kmax",    FALSE, etREAL, {&kmax},
+          "Maximum in-plane |k| for the structure factor (1/nm) [3]" },
+        { "-kdim",    FALSE, etINT,  {&kdim},
+          "Normal direction for the in-plane structure factor (0/1/2) [2]" },
         { "-config",  FALSE, etSTR,  {&config},
           "Config file with region/out declarations [gcd_analysis.cfg]" },
         { "-cen",     FALSE, etINT,  {&com},
@@ -997,6 +1007,19 @@ int main(int argc, char *argv[])
                           outs[i].name);
             }
         }
+        if (outs[i].obs == gcdOBS_SK)
+        {
+            need_pairs = 1;
+            if (!have_sel)
+            {
+                gmx_fatal(FARGS, "sk needs a selection group (-sel)");
+            }
+            if (outs[i].reduce != gcdRED_AVG)
+            {
+                gmx_fatal(FARGS, "sk supports reduce=avg only (out '%s')",
+                          outs[i].name);
+            }
+        }
         if (outs[i].obs == gcdOBS_RDF)
         {
             need_pairs = 1;
@@ -1083,6 +1106,18 @@ int main(int argc, char *argv[])
             int N = ob.nmol + ((sel != NULL && strcmp(ref, sel) != 0) ? obsel.nmol : 0);
             outs[i].clmax = N;
             snew(outs[i].clhist, N + 1);
+        }
+        else if (outs[i].obs == gcdOBS_SK)
+        {
+            int a1 = (kdim + 1) % 3;
+            int a2 = (kdim + 2) % 3;
+            int nm1 = (int)floor(kmax*box[a1][a1]/(2.0*M_PI));
+            int nm2 = (int)floor(kmax*box[a2][a2]/(2.0*M_PI));
+            if (nm1 < 1) nm1 = 1;
+            if (nm2 < 1) nm2 = 1;
+            outs[i].knx = 2*nm1 + 1;
+            outs[i].kny = 2*nm2 + 1;
+            snew(outs[i].skacc, outs[i].knx*outs[i].kny);
         }
     }
 
@@ -1730,6 +1765,52 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            if (o->obs == gcdOBS_SK)
+            {
+                int    a1 = (kdim + 1) % 3;
+                int    a2 = (kdim + 2) % 3;
+                double L1 = fr.box[a1][a1];
+                double L2 = fr.box[a2][a2];
+                int    nm1 = (o->knx - 1)/2;
+                int    nm2 = (o->kny - 1)/2;
+                int    n1, n2, mm;
+                for (n1 = -nm1; n1 <= nm1; n1++)
+                {
+                    double k1 = 2.0*M_PI*n1/L1;
+                    for (n2 = -nm2; n2 <= nm2; n2++)
+                    {
+                        double k2 = 2.0*M_PI*n2/L2;
+                        double rea = 0.0, ima = 0.0, reb = 0.0, imb = 0.0;
+                        for (mm = 0; mm < ob.nmol; mm++)
+                        {
+                            rvec   xc;
+                            double ph;
+                            int    k;
+                            for (k = 0; k < 3; k++) xc[k] = ob.cen[mm][k];
+                            if (wrap) wrap_into_box(xc, fr.box);
+                            if (!gcd_region_inside(reg, xc)) continue;
+                            ph = k1*xc[a1] + k2*xc[a2];
+                            rea += cos(ph);
+                            ima += sin(ph);
+                        }
+                        for (mm = 0; mm < obsel.nmol; mm++)
+                        {
+                            rvec   xc;
+                            double ph;
+                            int    k;
+                            for (k = 0; k < 3; k++) xc[k] = obsel.cen[mm][k];
+                            if (wrap) wrap_into_box(xc, fr.box);
+                            if (!gcd_region_inside(reg, xc)) continue;
+                            ph = k1*xc[a1] + k2*xc[a2];
+                            reb += cos(ph);
+                            imb += sin(ph);
+                        }
+                        o->skacc[(n1 + nm1)*o->kny + (n2 + nm2)] += rea*reb + ima*imb;
+                    }
+                }
+                continue;
+            }
+
             for (m = 0; m < ob.nmol; m++)
             {
                 rvec   xc;
@@ -1975,6 +2056,76 @@ int main(int argc, char *argv[])
             continue;
         }
 
+        if (o->obs == gcdOBS_SK)
+        {
+            int    a1 = (kdim + 1) % 3;
+            int    a2 = (kdim + 2) % 3;
+            double L1 = box[a1][a1];
+            double L2 = box[a2][a2];
+            int    nm1 = (o->knx - 1)/2;
+            int    nm2 = (o->kny - 1)/2;
+            int    n1, n2;
+            double nfr = (o->grid.nsample > 0) ? (double)o->grid.nsample : 1.0;
+            char   kfn[1200];
+            FILE  *fk;
+
+            snprintf(kfn, sizeof(kfn), "%s.sk2d.dat", oprefix);
+            fk = fopen(kfn, "w");
+            if (fk == NULL)
+            {
+                gmx_fatal(FARGS, "cannot write %s", kfn);
+            }
+            fprintf(fk, "# in-plane partial structure factor S(k)\n");
+            fprintf(fk, "# kx(1/nm) ky(1/nm) S(k)\n");
+            for (n1 = -nm1; n1 <= nm1; n1++)
+            {
+                double k1 = 2.0*M_PI*n1/L1;
+                for (n2 = -nm2; n2 <= nm2; n2++)
+                {
+                    double k2 = 2.0*M_PI*n2/L2;
+                    fprintf(fk, "%.6g %.6g %.10g\n", k1, k2,
+                            o->skacc[(n1 + nm1)*o->kny + (n2 + nm2)]/nfr);
+                }
+            }
+            fclose(fk);
+
+            {
+                int     nb = 100, b;
+                double *ssum = NULL, *scnt = NULL;
+                snew(ssum, nb);
+                snew(scnt, nb);
+                for (n1 = -nm1; n1 <= nm1; n1++)
+                {
+                    double k1 = 2.0*M_PI*n1/L1;
+                    for (n2 = -nm2; n2 <= nm2; n2++)
+                    {
+                        double k2 = 2.0*M_PI*n2/L2;
+                        double kk = sqrt(k1*k1 + k2*k2);
+                        b = (int)(kk/kmax*nb);
+                        if (b >= 0 && b < nb)
+                        {
+                            ssum[b] += o->skacc[(n1 + nm1)*o->kny + (n2 + nm2)]/nfr;
+                            scnt[b] += 1.0;
+                        }
+                    }
+                }
+                snprintf(kfn, sizeof(kfn), "%s.sk.dat", oprefix);
+                fk = fopen(kfn, "w");
+                fprintf(fk, "# k(1/nm) S(k)\n");
+                for (b = 0; b < nb; b++)
+                {
+                    double kk = (b + 0.5)*kmax/nb;
+                    fprintf(fk, "%.6g %.10g\n", kk,
+                            (scnt[b] > 0.0) ? ssum[b]/scnt[b] : 0.0);
+                }
+                fclose(fk);
+                sfree(ssum);
+                sfree(scnt);
+            }
+            fprintf(stderr, "wrote %s.sk2d.dat and %s.sk.dat\n", oprefix, oprefix);
+            continue;
+        }
+
         switch (o->obs)
         {
             case gcdOBS_CHARGE:  label = "charge (e)";          break;
@@ -2163,6 +2314,10 @@ int main(int argc, char *argv[])
         if (outs[i].clhist != NULL)
         {
             sfree(outs[i].clhist);
+        }
+        if (outs[i].skacc != NULL)
+        {
+            sfree(outs[i].skacc);
         }
     }
     for (i = 0; i < nregion; i++)

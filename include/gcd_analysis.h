@@ -76,7 +76,8 @@ typedef enum {
     gcdOBS_VELOCITY,     /* weighted velocity centre (VACF with acf) */
     gcdOBS_ENERGY,       /* LJ + Coulomb interaction energy to -sel */
     gcdOBS_FORCE,        /* weighted force centre */
-    gcdOBS_CLUSTER       /* connected-component cluster size distribution */
+    gcdOBS_CLUSTER,      /* connected-component cluster size distribution */
+    gcdOBS_SK            /* in-plane partial structure factor S(k) */
 } gcd_obs_t;
 
 typedef enum {
