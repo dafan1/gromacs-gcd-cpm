@@ -660,6 +660,21 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
   `cpm_scripts/pmf_profile.py`（面内平均 φ(z) → PMF）、
   `g_gcd_couple`（网格在离子位置的三维插值 → PMF）。
 
+### 回归测试（`cpm_scripts/regression/`）
+
+自带一个最小 LJ 体系（48 原子 / 16 个三原子分子，含键）与一套覆盖**全部观测量**的配置：
+
+```
+bash cpm_scripts/regression/run.sh build          # 比对 golden，打印 PASS/FAIL
+REGRESSION_UPDATE=1 bash .../run.sh build          # 刷新 golden
+```
+
+- `system/`：`topol.top`/`run.mdp`/`conf.gro`/`index.ndx`/`run.tpr`/`run.trr`（已强制入库，
+  绕过根 `.gitignore` 的 `*.tpr/*.trr/*.gro`）。
+- `regression.cfg`：27 条 `out`（含 density/…/survival），一次跑完 55 个输出文件。
+- `golden/`：55 个基准输出（文本），比对时忽略 `#` 头。
+- 验证：`run.sh` 报 `PASS: 55 files match`。
+
 ### 待办（后续阶段）
 - P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
 - P2 续：`energy`/`force`/`efield` 观测量；团簇（连通分量）；结构因子；氢键角；
