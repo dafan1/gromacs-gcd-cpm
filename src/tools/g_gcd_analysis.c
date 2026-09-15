@@ -2376,34 +2376,52 @@ int main(int argc, char *argv[])
                     uf_parent[q] = q;
                     uf_size[q]   = 0;
                 }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic) private(j2)
+#endif
                 for (i2 = 0; i2 < ob.nmol; i2++)
                 {
                     for (j2 = i2 + 1; j2 < ob.nmol; j2++)
                     {
                         if (cen_dist2(&pbc, ob.cen[i2], ob.cen[j2]) < r2cut)
                         {
+#ifdef _OPENMP
+#pragma omp critical(gcduf)
+#endif
                             uf_union(uf_parent, i2, j2);
                         }
                     }
                 }
                 if (use_sel)
                 {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic) private(j2)
+#endif
                     for (i2 = 0; i2 < ob.nmol; i2++)
                     {
                         for (j2 = 0; j2 < obsel.nmol; j2++)
                         {
                             if (cen_dist2(&pbc, ob.cen[i2], obsel.cen[j2]) < r2cut)
                             {
+#ifdef _OPENMP
+#pragma omp critical(gcduf)
+#endif
                                 uf_union(uf_parent, i2, ob.nmol + j2);
                             }
                         }
                     }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic) private(j2)
+#endif
                     for (i2 = 0; i2 < obsel.nmol; i2++)
                     {
                         for (j2 = i2 + 1; j2 < obsel.nmol; j2++)
                         {
                             if (cen_dist2(&pbc, obsel.cen[i2], obsel.cen[j2]) < r2cut)
                             {
+#ifdef _OPENMP
+#pragma omp critical(gcduf)
+#endif
                                 uf_union(uf_parent, ob.nmol + i2, ob.nmol + j2);
                             }
                         }
@@ -2451,6 +2469,9 @@ int main(int argc, char *argv[])
                     nm1 = (o->knx - 1)/2;
                     nm2 = (o->kny - 1)/2;
                 }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) private(n2, mm)
+#endif
                 for (n1 = -nm1; n1 <= nm1; n1++)
                 {
                     double k1 = 2.0*M_PI*n1/L1;
@@ -2684,6 +2705,9 @@ int main(int argc, char *argv[])
                 {
                     gcd_objects_frame(&sgroups[k2], &fr, fr.box, (gcd_center_t)com);
                 }
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic) private(k2)
+#endif
                 for (m = 0; m < ob.nmol; m++)
                 {
                     char label[256];
@@ -2711,6 +2735,10 @@ int main(int argc, char *argv[])
                     }
                     {
                         int si, found = -1;
+#ifdef _OPENMP
+#pragma omp critical(gcdsp)
+#endif
+                        {
                         for (si = 0; si < o->sp_n; si++)
                         {
                             if (strcmp(o->sp_names[si], label) == 0)
@@ -2727,6 +2755,7 @@ int main(int argc, char *argv[])
                             o->sp_n++;
                         }
                         if (found >= 0) o->sp_counts[found]++;
+                        }
                     }
                 }
                 continue;
@@ -3340,7 +3369,6 @@ int main(int argc, char *argv[])
         {
             char   sfn[1200];
             FILE  *fs;
-            int    si;
             double nfr = (o->grid.nsample > 0) ? (double)o->grid.nsample : 1.0;
             snprintf(sfn, sizeof(sfn), "%s.species.dat", oprefix);
             fs = fopen(sfn, "w");
@@ -3351,9 +3379,29 @@ int main(int argc, char *argv[])
             fprintf(fs, "# solvation species (reference group %s)\n", ref);
             fprintf(fs, "# nframes %ld  nsgroup %d\n", o->grid.nsample, nsgroup);
             fprintf(fs, "# species mean_count\n");
-            for (si = 0; si < o->sp_n; si++)
             {
-                fprintf(fs, "%s %.10g\n", o->sp_names[si], o->sp_counts[si]/nfr);
+                /* Sort by name: with OpenMP the discovery order (and hence
+                 * the index order) is nondeterministic. */
+                int idx[256], i, j;
+                int n = (o->sp_n < 256) ? o->sp_n : 256;
+                for (i = 0; i < n; i++) idx[i] = i;
+                for (i = 1; i < n; i++)
+                {
+                    int key = idx[i];
+                    j = i - 1;
+                    while (j >= 0 &&
+                           strcmp(o->sp_names[idx[j]], o->sp_names[key]) > 0)
+                    {
+                        idx[j + 1] = idx[j];
+                        j--;
+                    }
+                    idx[j + 1] = key;
+                }
+                for (i = 0; i < n; i++)
+                {
+                    fprintf(fs, "%s %.10g\n", o->sp_names[idx[i]],
+                            o->sp_counts[idx[i]]/nfr);
+                }
             }
             fclose(fs);
             fprintf(stderr, "wrote %s\n", sfn);

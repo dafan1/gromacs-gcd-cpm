@@ -451,7 +451,8 @@ g_gcd_couple -grid g -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
 - **Uniform time step**: the lag axes of `acf`/`vacf`/`msd`/`ngp`/`survival`
   assume a constant frame spacing (taken from the first two frames).
 - **Performance**: the O(N²) kernels (`cn`/`bond` pair counts, `rdf`,
-  `energy`, `freevol`) are OpenMP-parallel.  Use `-nt N` or the
+  `energy`, `freevol`, `cluster`) and the per-molecule kernels `species`
+  and `sk` are OpenMP-parallel.  Use `-nt N` or the
   `OMP_NUM_THREADS` environment variable.  Parallel results match the serial
   ones exactly for the integer-count observables and to floating-point
   rounding for the energy; the regression test uses `-nt 1` for a
