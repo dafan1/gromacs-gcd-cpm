@@ -127,6 +127,7 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "species") == 0) { *o = gcdOBS_SPECIES; return 0; }
     if (strcmp(s, "traj")    == 0) { *o = gcdOBS_TRAJ;    return 0; }
     if (strcmp(s, "distmat") == 0) { *o = gcdOBS_DISTMAT; return 0; }
+    if (strcmp(s, "localang") == 0) { *o = gcdOBS_LOCALANG; return 0; }
     return 1;
 }
 
@@ -1327,6 +1328,29 @@ int main(int argc, char *argv[])
                 gmx_fatal(FARGS, "orient needs -pA1 -pA2 -pA3");
             }
         }
+        if (outs[i].obs == gcdOBS_LOCALANG)
+        {
+            need_pairs = 1;
+            if (!have_sel)
+            {
+                gmx_fatal(FARGS, "localang needs a selection group (-sel)");
+            }
+            if (outs[i].reduce != gcdRED_AVG)
+            {
+                gmx_fatal(FARGS, "localang supports reduce=avg only (out '%s')",
+                          outs[i].name);
+            }
+            if (outs[i].ndim < 1 || outs[i].axis[0].name[0] != 'a')
+            {
+                gmx_fatal(FARGS,
+                          "localang needs the angle axis first, e.g. ang:36:0:180 (out '%s')",
+                          outs[i].name);
+            }
+            if (pA1 < 0 || pA2 < 0 || pA3 < 0)
+            {
+                gmx_fatal(FARGS, "localang needs -pA1 -pA2 -pA3");
+            }
+        }
     }
     if (need_pairs)
     {
@@ -1358,6 +1382,16 @@ int main(int argc, char *argv[])
             snew(outs[i].den, sp);
         }
         else if (outs[i].obs == gcdOBS_ORIENT)
+        {
+            long sp = 1;
+            int  d;
+            for (d = 1; d < outs[i].ndim; d++)
+            {
+                sp *= outs[i].axis[d].nbin;
+            }
+            snew(outs[i].den, sp);
+        }
+        else if (outs[i].obs == gcdOBS_LOCALANG)
         {
             long sp = 1;
             int  d;
@@ -2480,6 +2514,103 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            if (o->obs == gcdOBS_LOCALANG)
+            {
+                long   sp_n = 1;
+                int    d, k, j;
+                int    na  = o->axis[0].nbin;
+                double alo = o->axis[0].low;
+                double ahi = o->axis[0].up;
+                double da  = (ahi - alo)/na;
+                for (d = 1; d < o->ndim; d++)
+                {
+                    sp_n *= o->axis[d].nbin;
+                }
+                for (m = 0; m < ob.nmol; m++)
+                {
+                    rvec   xc;
+                    long   spcell = 0;
+                    int    ok = 1;
+                    double v[3], vn;
+                    int    a1 = ob.mol_start[m] + pA1;
+                    int    a2 = ob.mol_start[m] + pA2;
+                    int    a3 = ob.mol_start[m] + pA3;
+                    if (a3 >= ob.mol_start[m + 1]) continue;
+                    for (k = 0; k < 3; k++) xc[k] = ob.cen[m][k];
+                    if (wrap) wrap_into_box(xc, fr.box);
+                    if (!gcd_region_inside(reg, xc)) continue;
+                    if (o->ndim > 1)
+                    {
+                        double c3[3];
+                        gcd_coord_transform((gcd_coord_t)coords, xc, center, axis, c3);
+                        for (d = 1; d < o->ndim; d++)
+                        {
+                            int comp = gcd_axis_component((gcd_coord_t)coords, o->axis[d].name);
+                            double w = (o->axis[d].up - o->axis[d].low)/o->axis[d].nbin;
+                            int idx = (int)((c3[comp] - o->axis[d].low)/w);
+                            if (idx < 0 || idx >= o->axis[d].nbin) { ok = 0; break; }
+                            spcell = spcell*o->axis[d].nbin + idx;
+                        }
+                        if (!ok) continue;
+                    }
+                    o->den[spcell] += 1.0;
+                    if (orient_mode == 0)
+                    {
+                        for (k = 0; k < 3; k++)
+                        {
+                            v[k] = (ob.x[a2][k] - ob.x[a1][k])
+                                 + (ob.x[a3][k] - ob.x[a1][k]);
+                        }
+                    }
+                    else
+                    {
+                        double u[3], w[3];
+                        for (k = 0; k < 3; k++)
+                        {
+                            u[k] = ob.x[a2][k] - ob.x[a1][k];
+                            w[k] = ob.x[a3][k] - ob.x[a1][k];
+                        }
+                        v[0] = u[1]*w[2] - u[2]*w[1];
+                        v[1] = u[2]*w[0] - u[0]*w[2];
+                        v[2] = u[0]*w[1] - u[1]*w[0];
+                    }
+                    vn = sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+                    if (vn < 1e-12) continue;
+                    for (j = 0; j < obsel.nmol; j++)
+                    {
+                        double w[3], r2 = 0.0, rw, c, ang;
+                        for (k = 0; k < 3; k++)
+                        {
+                            double dv = obsel.cen[j][k] - ob.cen[m][k];
+                            double L  = fr.box[k][k];
+                            if (gcd_pbc[k] && L > 0.0)
+                            {
+                                while (dv >  0.5*L) dv -= L;
+                                while (dv < -0.5*L) dv += L;
+                            }
+                            w[k] = dv;
+                            r2 += dv*dv;
+                        }
+                        rw = sqrt(r2);
+                        if (rw < rmin || rw >= rmax) continue;
+                        c = (v[0]*w[0] + v[1]*w[1] + v[2]*w[2])/(vn*rw);
+                        if (c >  1.0) c =  1.0;
+                        if (c < -1.0) c = -1.0;
+                        ang = acos(c)*180.0/M_PI;
+                        {
+                            int ab = (int)((ang - alo)/da);
+                            if (ab >= 0 && ab < na)
+                            {
+                                gcd_grid_accum(&o->grid,
+                                               (long)ab*sp_n + spcell,
+                                               acc_index, 0, 1.0);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
             for (m = 0; m < ob.nmol; m++)
             {
                 rvec   xc;
@@ -2999,6 +3130,28 @@ int main(int argc, char *argv[])
                 }
             }
             label = "P(angle)";
+            scale = 1.0;
+        }
+        else if (o->obs == gcdOBS_LOCALANG)
+        {
+            long sp_n = 1;
+            int  d, ab;
+            long spc;
+            int  na = o->axis[0].nbin;
+            for (d = 1; d < o->ndim; d++)
+            {
+                sp_n *= o->axis[d].nbin;
+            }
+            for (ab = 0; ab < na; ab++)
+            {
+                for (spc = 0; spc < sp_n; spc++)
+                {
+                    long   idx = ((long)ab*sp_n + spc)*o->grid.ncomp;
+                    double dn  = o->den[spc];
+                    o->grid.acc[idx] = (dn > 0.0) ? o->grid.acc[idx]/dn : 0.0;
+                }
+            }
+            label = "P(local angle)";
             scale = 1.0;
         }
         else if (o->obs == gcdOBS_CN || o->obs == gcdOBS_BOND)

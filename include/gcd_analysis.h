@@ -83,7 +83,8 @@ typedef enum {
     gcdOBS_TBOND,        /* topology bond length distribution (F_BONDS) */
     gcdOBS_SPECIES,      /* solvation species (coordination combination) */
     gcdOBS_TRAJ,         /* per-molecule centre trajectory output */
-    gcdOBS_DISTMAT       /* per-frame centre-centre distance matrix */
+    gcdOBS_DISTMAT,      /* per-frame centre-centre distance matrix */
+    gcdOBS_LOCALANG      /* local-frame neighbour angle to the molecular axis */
 } gcd_obs_t;
 
 typedef enum {
