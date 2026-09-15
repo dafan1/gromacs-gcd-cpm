@@ -354,10 +354,12 @@ record:  int64 step; double time(ps); float grid[pnx*pny*pnz]
 
 - 网格布局同 PME：`grid[(ix*pny+iy)*pnz+iz]`；单位为内部单位，转伏特乘 `potUnit=0.010364272`。
 - 续跑追加；fresh run 重建。
-- **限制**：PME 网格是 rank-local，当前**仅支持 `-ntmpi 1`**（`-ntmpi>1` 打印一次警告并跳过）。
-- 读取器：`cpm_scripts/read_grid.py`。
+- **DD**：PME 网格是 rank-local；`-ntmpi>1` 时每个 rank 写 `<prefix>.r<rank>.grid`，
+  读取器按 header 里的 `start_ix/y/z` 偏移拼接。
+- 读取/拼接：`cpm_scripts/gridio.py`（`read_grid` / `phi_z`）、`cpm_scripts/read_grid.py`。
+- 验证：`-ntmpi 1/2/4` 的拼接网格与单 rank **一致**（min/max/mean、φ(z) 范围相同）。
 
-仍待补：DD 下的网格拼接；逐原子电荷（`md->chargeA`，可选，用于局域电场）。
+逐原子电荷：dump 已含逐记录电荷 + `recid`（记录→原子号），可离线重排为逐原子；无需单独文件。
 
 ### 6.5 分析端 `g_gcd_electrode`（已实现）
 
@@ -397,7 +399,22 @@ couple_profiles.py ion.dens.dat elec.bins.dat -o couple
 - 验证（MXENE，10 帧）：脚本正确对齐并输出；全局相关≈0（电极电荷只在窄 z 区间非零，
   接口区耦合应看 `couple.dat`/`phase.dat` 或限制坐标范围）。
 
-### 6.7 待确认
+### 6.7 电势网格 → PMF（`cpm_scripts/pmf_profile.py`）
+
+把电势网格沿面内方向平均得到 φ(z)（×`potUnit`，单位 V），再与离子密度剖面耦合，
+给出「离子密度 vs 静电势」与平均力势 `PMF = -kT ln(ρ/ρ_ref)`：
+
+```
+g_gcd_analysis ... -out 'dens=density region=all dims=z ...' -o ion   # 离子密度 ρ(z)
+mdrun ... -cpmdumpgrid g                                             # 电势网格
+pmf_profile.py --grid g ion.dens.dat -o pmf -T 350
+```
+
+- 输出 `<o>.dat`：`z(nm) rho(z) phi(z)(V) PMF(kJ/mol)`。
+- 网格读取/拼接复用 `gridio.py`（支持 DD）。
+- 验证（MXENE，10 帧）：φ(z)∈[−1.84, +2.04] V，PMF 正常输出。
+
+### 6.8 待确认
 
 - 体相电势网格的体量（是否值得落盘，还是只在需要时开）。
 - 输出频率（复用 `OutQfreq`/`freqOut` 还是独立开关）。
@@ -579,9 +596,10 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
   分析器在 100 步 smoke 上给出自洽的 `Q_pos≈−Q_neg`、`C_tot≈0`。
 - 扩展：dump header 增加电极位置；`g_gcd_electrode -bin` 按位置分 bin（表面电荷分布）、
   `-gk` 给 Green–Kubo 电流自相关积分。
-- `-cpmdumpgrid <prefix>`：PME 电势网格落盘（单 rank，`<prefix>.grid`），
-  `cpm_scripts/read_grid.py` 读取。
-- 电极-离子耦合：`cpm_scripts/couple_profiles.py` 对齐离子密度剖面与电极电荷剖面并求相关。
+- `-cpmdumpgrid <prefix>`：PME 电势网格落盘；单 rank 写 `<prefix>.grid`，DD 写
+  `<prefix>.r<rank>.grid`，`cpm_scripts/gridio.py` 拼接读取；`-ntmpi 1/2/4` 结果一致。
+- 电极-离子耦合：`cpm_scripts/couple_profiles.py`（剖面相关）、
+  `cpm_scripts/pmf_profile.py`（φ(z) → 离子密度 vs 电势、PMF）。
 
 ### 待办（后续阶段）
 - P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
@@ -590,5 +608,6 @@ P0_WORK=<workdir> bash cpm_scripts/p0_validate.sh <build> <sysdir> index.ndx ANI
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。
 - 局部分子参考系、跟随中心（`-cyl-center-group`）。
 - 拓扑键（`F_BONDS`）/ 几何缔合判据（§3.6）。
-- 电极量深化：DD 下的网格拼接、逐原子电荷、电势网格在离子位置的插值（PMF）。
+- 电极量深化：电势网格在离子位置的直接三维插值（当前 PMF 用面内平均的 φ(z)）；
+  电极原子受力 / 局域电场落盘。
 

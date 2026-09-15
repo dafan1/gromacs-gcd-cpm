@@ -5448,29 +5448,34 @@ int gmx_pme_do(gmx_pme_t pme,
 		}
 
 		/* [dump] Optional bulk potential grid dump (-cpmdumpgrid).  The PME
-		 * grid is rank-local, so this is limited to a single rank for now. */
-		if (gcd_griddump_file != NULL && gcd_griddump_file[0] != '\0' && MASTER(cr))
+		 * grid is rank-local: single rank writes <prefix>.grid, while under
+		 * DD every rank writes its local grid to <prefix>.r<rank> for the
+		 * reader to stitch (offsets are in the header). */
+		if (gcd_griddump_file != NULL && gcd_griddump_file[0] != '\0')
 		{
-			if (pme->nnodes > 1)
+			double bx[9];
+			int    bi, bj;
+			for (bi = 0; bi < 3; bi++)
 			{
-				static int gcd_griddump_warned = 0;
-				if (!gcd_griddump_warned)
+				for (bj = 0; bj < 3; bj++)
 				{
-					fprintf(stderr, "GCD/CPM grid dump: -ntmpi>1 is not supported yet, skipping.\n");
-					gcd_griddump_warned = 1;
+					bx[bi*3 + bj] = box[bi][bj];
 				}
 			}
-			else
+			if (pme->nnodes > 1)
 			{
-				double bx[9];
-				int    bi, bj;
-				for (bi = 0; bi < 3; bi++)
-				{
-					for (bj = 0; bj < 3; bj++)
-					{
-						bx[bi*3 + bj] = box[bi][bj];
-					}
-				}
+				char rp[1200];
+				snprintf(rp, sizeof(rp), "%s.r%d", gcd_griddump_file, pme->nodeid);
+				gcd_grid_dump_write(rp,
+				                    (long long)gcd_current_step,
+				                    (double)gcd_current_step*gcd_dt,
+				                    pme->pmegrid_nx, pme->pmegrid_ny, pme->pmegrid_nz,
+				                    pme->pmegrid_start_ix, pme->pmegrid_start_iy,
+				                    pme->pmegrid_start_iz, pme->pme_order,
+				                    bx, grid);
+			}
+			else if (MASTER(cr))
+			{
 				gcd_grid_dump_write(gcd_griddump_file,
 				                    (long long)gcd_current_step,
 				                    (double)gcd_current_step*gcd_dt,
