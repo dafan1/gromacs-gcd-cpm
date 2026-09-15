@@ -77,7 +77,8 @@ typedef enum {
     gcdOBS_ENERGY,       /* LJ + Coulomb interaction energy to -sel */
     gcdOBS_FORCE,        /* weighted force centre */
     gcdOBS_CLUSTER,      /* connected-component cluster size distribution */
-    gcdOBS_SK            /* in-plane partial structure factor S(k) */
+    gcdOBS_SK,           /* in-plane partial structure factor S(k) */
+    gcdOBS_RDF2D         /* 2D pair distribution g(R,H) */
 } gcd_obs_t;
 
 typedef enum {

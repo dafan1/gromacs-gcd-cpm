@@ -112,6 +112,7 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "force")   == 0) { *o = gcdOBS_FORCE;   return 0; }
     if (strcmp(s, "cluster") == 0) { *o = gcdOBS_CLUSTER; return 0; }
     if (strcmp(s, "sk")      == 0) { *o = gcdOBS_SK;      return 0; }
+    if (strcmp(s, "rdf2d")   == 0) { *o = gcdOBS_RDF2D;   return 0; }
     return 1;
 }
 
@@ -1107,6 +1108,26 @@ int main(int argc, char *argv[])
                           outs[i].name);
             }
         }
+        if (outs[i].obs == gcdOBS_RDF2D)
+        {
+            need_pairs = 1;
+            if (!have_sel)
+            {
+                gmx_fatal(FARGS, "rdf2d needs a selection group (-sel)");
+            }
+            if (outs[i].reduce != gcdRED_AVG)
+            {
+                gmx_fatal(FARGS, "rdf2d supports reduce=avg only (out '%s')",
+                          outs[i].name);
+            }
+            if (outs[i].ndim < 2 || outs[i].axis[0].name[0] != 'r' ||
+                outs[i].axis[1].name[0] != 'h')
+            {
+                gmx_fatal(FARGS,
+                          "rdf2d needs dims 'r' and 'h' first, e.g. r:100:0:1.5 h:100:0:1.5 (out '%s')",
+                          outs[i].name);
+            }
+        }
         if (outs[i].obs == gcdOBS_RDF)
         {
             need_pairs = 1;
@@ -1205,6 +1226,16 @@ int main(int argc, char *argv[])
             outs[i].knx = 2*nm1 + 1;
             outs[i].kny = 2*nm2 + 1;
             snew(outs[i].skacc, outs[i].knx*outs[i].kny);
+        }
+        else if (outs[i].obs == gcdOBS_RDF2D)
+        {
+            long sp = 1;
+            int  d;
+            for (d = 2; d < outs[i].ndim; d++)
+            {
+                sp *= outs[i].axis[d].nbin;
+            }
+            snew(outs[i].den, sp);
         }
     }
 
@@ -1898,6 +1929,75 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            if (o->obs == gcdOBS_RDF2D)
+            {
+                int    a1 = (kdim + 1) % 3;
+                int    a2 = (kdim + 2) % 3;
+                int    nr = o->axis[0].nbin, nh = o->axis[1].nbin;
+                double rlo = o->axis[0].low, rhi = o->axis[0].up;
+                double hlo = o->axis[1].low, hhi = o->axis[1].up;
+                double dr = (rhi - rlo)/nr, dh = (hhi - hlo)/nh;
+                long   sp_n = 1;
+                int    d, j, k;
+                for (d = 2; d < o->ndim; d++)
+                {
+                    sp_n *= o->axis[d].nbin;
+                }
+                for (m = 0; m < ob.nmol; m++)
+                {
+                    rvec xc;
+                    long spcell = 0;
+                    int  ok = 1;
+                    for (k = 0; k < 3; k++) xc[k] = ob.cen[m][k];
+                    if (wrap) wrap_into_box(xc, fr.box);
+                    if (!gcd_region_inside(reg, xc)) continue;
+                    if (o->ndim > 2)
+                    {
+                        double c3[3];
+                        gcd_coord_transform((gcd_coord_t)coords, xc, center, axis, c3);
+                        for (d = 2; d < o->ndim; d++)
+                        {
+                            int comp = gcd_axis_component((gcd_coord_t)coords, o->axis[d].name);
+                            double w = (o->axis[d].up - o->axis[d].low)/o->axis[d].nbin;
+                            int idx = (int)((c3[comp] - o->axis[d].low)/w);
+                            if (idx < 0 || idx >= o->axis[d].nbin) { ok = 0; break; }
+                            spcell = spcell*o->axis[d].nbin + idx;
+                        }
+                        if (!ok) continue;
+                    }
+                    o->den[spcell] += 1.0;
+                    for (j = 0; j < obsel.nmol; j++)
+                    {
+                        double dx[3], R, H;
+                        for (k = 0; k < 3; k++)
+                        {
+                            double dv = ob.cen[m][k] - obsel.cen[j][k];
+                            double L  = fr.box[k][k];
+                            if (L > 0.0)
+                            {
+                                while (dv >  0.5*L) dv -= L;
+                                while (dv < -0.5*L) dv += L;
+                            }
+                            dx[k] = dv;
+                        }
+                        R = sqrt(dx[a1]*dx[a1] + dx[a2]*dx[a2]);
+                        H = fabs(dx[kdim]);
+                        if (R < rlo || R >= rhi || H < hlo || H >= hhi) continue;
+                        {
+                            int rb = (int)((R - rlo)/dr);
+                            int hb = (int)((H - hlo)/dh);
+                            if (rb >= 0 && rb < nr && hb >= 0 && hb < nh)
+                            {
+                                gcd_grid_accum(&o->grid,
+                                               ((long)rb*nh + hb)*sp_n + spcell,
+                                               acc_index, 0, 1.0);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
             for (m = 0; m < ob.nmol; m++)
             {
                 rvec   xc;
@@ -2282,6 +2382,44 @@ int main(int argc, char *argv[])
                 }
             }
             label = "g(r)";
+            scale = 1.0;
+        }
+        else if (o->obs == gcdOBS_RDF2D)
+        {
+            long   sp_n = 1;
+            int    d, rb, hb;
+            double Vbox = 1.0, rho_sel;
+            double rlo = o->axis[0].low;
+            int    nr  = o->axis[0].nbin;
+            int    nh  = o->axis[1].nbin;
+            double dr  = (o->axis[0].up - rlo)/nr;
+            double dh  = (o->axis[1].up - o->axis[1].low)/nh;
+            for (d = 2; d < o->ndim; d++)
+            {
+                sp_n *= o->axis[d].nbin;
+            }
+            for (d = 0; d < 3; d++)
+            {
+                Vbox *= box[d][d];
+            }
+            rho_sel = (Vbox > 0.0) ? obsel.nmol/Vbox : 1.0;
+            for (rb = 0; rb < nr; rb++)
+            {
+                double R  = rlo + (rb + 0.5)*dr;
+                double Vs = 2.0*M_PI*R*dr*dh;
+                for (hb = 0; hb < nh; hb++)
+                {
+                    long spc;
+                    for (spc = 0; spc < sp_n; spc++)
+                    {
+                        long   idx = (((long)rb*nh + hb)*sp_n + spc)*o->grid.ncomp;
+                        double dn  = o->den[spc];
+                        o->grid.acc[idx] = (dn > 0.0 && Vs > 0.0 && rho_sel > 0.0)
+                                           ? o->grid.acc[idx]/(dn*rho_sel*Vs) : 0.0;
+                    }
+                }
+            }
+            label = "g(R,H)";
             scale = 1.0;
         }
         else if (o->obs == gcdOBS_ORIENT)
