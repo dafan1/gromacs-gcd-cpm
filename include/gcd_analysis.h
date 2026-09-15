@@ -21,6 +21,7 @@
 
 #include "typedefs.h"
 #include "vec.h"
+#include "pbc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -117,6 +118,8 @@ typedef struct {
     long       ncell;          /* product of nbin                     */
     double    *acc;            /* [ncell*ncomp] or [ncell*ntime*ncomp]*/
     long       nsample;        /* frames accumulated                  */
+    double    *lagvals;        /* optional explicit values for axis 0 */
+    int        nlagvals;
 } gcd_grid_t;
 
 /* ------------------------------------------------------------------ */
@@ -204,13 +207,13 @@ extern int gcd_pbc[3];
  * center within [rmin, rmax) (minimum image).  counts must have a->nmol
  * entries.  exclude_same drops the self pair when a == b. */
 void gcd_pair_counts(const gcd_objects_t *a, const gcd_objects_t *b,
-                     const matrix box, double rmin, double rmax,
+                     const t_pbc *pbc, double rmin, double rmax,
                      gmx_bool exclude_same, int counts[]);
 
 /* As gcd_pair_counts, but cut[spa*nspb + spb] gives an extra per-species-pair
  * upper cutoff (0 means no extra cutoff).  Species ids are mol_species. */
 void gcd_pair_counts_cut(const gcd_objects_t *a, const gcd_objects_t *b,
-                         const matrix box, double rmin, double rmax,
+                         const t_pbc *pbc, double rmin, double rmax,
                          const double *cut, int nspb,
                          gmx_bool exclude_same, int counts[]);
 

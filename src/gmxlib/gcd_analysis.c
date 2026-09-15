@@ -876,10 +876,10 @@ void gcd_coord_transform(gcd_coord_t c, const rvec x,
 }
 
 void gcd_pair_counts(const gcd_objects_t *a, const gcd_objects_t *b,
-                     const matrix box, double rmin, double rmax,
+                     const t_pbc *pbc, double rmin, double rmax,
                      gmx_bool exclude_same, int counts[])
 {
-    int    i, j, k;
+    int    i, j;
     double rmin2 = rmin*rmin;
     double rmax2 = rmax*rmax;
 
@@ -888,22 +888,14 @@ void gcd_pair_counts(const gcd_objects_t *a, const gcd_objects_t *b,
         counts[i] = 0;
         for (j = 0; j < b->nmol; j++)
         {
-            double d2 = 0.0;
+            rvec   dx;
+            double d2;
             if (exclude_same && i == j)
             {
                 continue;
             }
-            for (k = 0; k < 3; k++)
-            {
-                double dx = a->cen[i][k] - b->cen[j][k];
-                double L  = box[k][k];
-                if (gcd_pbc[k] && L > 0.0)
-                {
-                    while (dx >  0.5*L) dx -= L;
-                    while (dx < -0.5*L) dx += L;
-                }
-                d2 += dx*dx;
-            }
+            pbc_dx(pbc, a->cen[i], b->cen[j], dx);
+            d2 = dx[0]*dx[0] + dx[1]*dx[1] + dx[2]*dx[2];
             if (d2 >= rmin2 && d2 < rmax2)
             {
                 counts[i]++;
@@ -913,11 +905,11 @@ void gcd_pair_counts(const gcd_objects_t *a, const gcd_objects_t *b,
 }
 
 void gcd_pair_counts_cut(const gcd_objects_t *a, const gcd_objects_t *b,
-                         const matrix box, double rmin, double rmax,
+                         const t_pbc *pbc, double rmin, double rmax,
                          const double *cut, int nspb,
                          gmx_bool exclude_same, int counts[])
 {
-    int    i, j, k;
+    int    i, j;
     double rmin2 = rmin*rmin;
     double rmax2 = rmax*rmax;
 
@@ -927,8 +919,9 @@ void gcd_pair_counts_cut(const gcd_objects_t *a, const gcd_objects_t *b,
         counts[i] = 0;
         for (j = 0; j < b->nmol; j++)
         {
+            rvec   dx;
             double c2 = rmax2;
-            double d2 = 0.0;
+            double d2;
             if (exclude_same && i == j)
             {
                 continue;
@@ -941,17 +934,8 @@ void gcd_pair_counts_cut(const gcd_objects_t *a, const gcd_objects_t *b,
                     c2 = cc*cc;
                 }
             }
-            for (k = 0; k < 3; k++)
-            {
-                double dx = a->cen[i][k] - b->cen[j][k];
-                double L  = box[k][k];
-                if (gcd_pbc[k] && L > 0.0)
-                {
-                    while (dx >  0.5*L) dx -= L;
-                    while (dx < -0.5*L) dx += L;
-                }
-                d2 += dx*dx;
-            }
+            pbc_dx(pbc, a->cen[i], b->cen[j], dx);
+            d2 = dx[0]*dx[0] + dx[1]*dx[1] + dx[2]*dx[2];
             if (d2 >= rmin2 && d2 < c2)
             {
                 counts[i]++;
@@ -1010,6 +994,8 @@ int gcd_grid_init(gcd_grid_t *g, int ndim, const gcd_axis_t *axis,
     g->ntime_alloc = keep_time ? (ntime_alloc > 0 ? ntime_alloc : 1) : 1;
     g->ncomp = (ncomp > 0) ? ncomp : 1;
     g->nsample = 0;
+    g->lagvals = NULL;
+    g->nlagvals = 0;
     nall = g->ncell * g->ntime_alloc * g->ncomp;
     snew(g->acc, nall);
     for (i = 0; i < nall; i++)
@@ -1024,6 +1010,10 @@ void gcd_grid_free(gcd_grid_t *g)
     if (g != NULL)
     {
         sfree(g->acc);
+        if (g->lagvals != NULL)
+        {
+            sfree(g->lagvals);
+        }
         memset(g, 0, sizeof(*g));
     }
 }
@@ -1230,8 +1220,15 @@ int gcd_grid_write(const gcd_grid_t *g, const char *fn,
                     int nb = g->axis[d].nbin;
                     int idx = (int)(c2 % nb);
                     c2 /= nb;
-                    coord[d] = g->axis[d].low +
-                               (idx + 0.5)*(g->axis[d].up - g->axis[d].low)/nb;
+                    if (d == 0 && g->lagvals != NULL && idx < g->nlagvals)
+                    {
+                        coord[d] = g->lagvals[idx];
+                    }
+                    else
+                    {
+                        coord[d] = g->axis[d].low +
+                                   (idx + 0.5)*(g->axis[d].up - g->axis[d].low)/nb;
+                    }
                 }
                 if (g->keep_time)
                 {

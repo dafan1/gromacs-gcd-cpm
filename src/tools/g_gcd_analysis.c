@@ -497,22 +497,50 @@ static void uf_union(int *p, int a, int b)
     }
 }
 
-static double cen_dist2(const rvec a, const rvec b, const matrix box)
+/* Build a t_pbc honoring the -periodic flags.  Non-periodic axes are disabled
+ * by scaling their box vector (valid for orthorhombic boxes; a warning is
+ * emitted for triclinic boxes, where this is not exact). */
+static void gcd_set_pbc(t_pbc *pbc, int ePBC, const matrix box)
 {
-    int    k;
-    double d2 = 0.0;
+    matrix b;
+    int    k, j;
+
     for (k = 0; k < 3; k++)
     {
-        double dx = a[k] - b[k];
-        double L  = box[k][k];
-        if (gcd_pbc[k] && L > 0.0)
+        for (j = 0; j < 3; j++)
         {
-            while (dx >  0.5*L) dx -= L;
-            while (dx < -0.5*L) dx += L;
+            b[k][j] = box[k][j];
         }
-        d2 += dx*dx;
     }
-    return d2;
+    if (b[YY][XX] != 0.0 || b[ZZ][XX] != 0.0 || b[ZZ][YY] != 0.0)
+    {
+        static int warned = 0;
+        if (!warned && !(gcd_pbc[0] && gcd_pbc[1] && gcd_pbc[2]))
+        {
+            fprintf(stderr,
+                    "gcd_analysis: triclinic box with a non-periodic axis; "
+                    "the minimum image may be approximate.\n");
+            warned = 1;
+        }
+    }
+    else
+    {
+        for (k = 0; k < 3; k++)
+        {
+            if (!gcd_pbc[k])
+            {
+                b[k][k] *= 1000.0;
+            }
+        }
+    }
+    set_pbc(pbc, ePBC, b);
+}
+
+static double cen_dist2(const t_pbc *pbc, const rvec a, const rvec b)
+{
+    rvec dx;
+    pbc_dx(pbc, a, b, dx);
+    return dx[0]*dx[0] + dx[1]*dx[1] + dx[2]*dx[2];
 }
 
 /* Non-Gaussian parameters <r^2>, <r^4> and alpha2 = 3<r^4>/(5<r^2>^2)-1
@@ -590,6 +618,21 @@ static void gcd_ngp_from_traj(const gcd_outdef_t *o, gcd_grid_t *dst,
     sfree(s2);
     sfree(s4);
     sfree(den);
+}
+
+/* Set the explicit lag-axis values of a lag-based grid from the frame times,
+ * so the output is correct even when the trajectory spacing is non-uniform. */
+static void gcd_set_lagvals(gcd_grid_t *g, const double *ftimes, int ntime, double dt)
+{
+    int ml = g->axis[0].nbin;
+    int L;
+    snew(g->lagvals, ml);
+    for (L = 0; L < ml; L++)
+    {
+        g->lagvals[L] = (ftimes != NULL && L < ntime) ? ftimes[L] - ftimes[0]
+                                                      : (double)L*dt;
+    }
+    g->nlagvals = ml;
 }
 
 int main(int argc, char *argv[])
@@ -743,6 +786,7 @@ int main(int argc, char *argv[])
     char          sgroup_names[GCD_MAXSEL][GCD_NAMELEN];
     int           have_sel = 0;
     int           need_pairs = 0;
+    t_pbc         pbc;
     int          *paircounts = NULL;
     int          *shellcount = NULL;
     int           shellcount_alloc = 0;
@@ -1493,6 +1537,7 @@ int main(int argc, char *argv[])
             break;
         }
 
+        gcd_set_pbc(&pbc, ePBC, fr.box);
         gcd_objects_frame(&ob, &fr, fr.box, (gcd_center_t)com);
         if (need_pairs)
         {
@@ -1557,23 +1602,20 @@ int main(int argc, char *argv[])
                                     double r2 = 0.0, r, c;
                                     if (aA >= obsel.mol_start[jj+1]) continue;
                                     if (samegrp && jj == m2) continue;
-                                    for (kk = 0; kk < 3; kk++)
                                     {
-                                        double dv = ob.x[aH][kk] - obsel.x[aA][kk];
-                                        double L  = fr.box[kk][kk];
-                                        if (gcd_pbc[kk] && L > 0.0)
+                                        rvec dhA;
+                                        pbc_dx(&pbc, ob.x[aH], obsel.x[aA], dhA);
+                                        for (kk = 0; kk < 3; kk++)
                                         {
-                                            while (dv >  0.5*L) dv -= L;
-                                            while (dv < -0.5*L) dv += L;
+                                            r2 += dhA[kk]*dhA[kk];
                                         }
-                                        r2 += dv*dv;
-                                    }
-                                    r = sqrt(r2);
-                                    if (r < lo || r >= hi) continue;
-                                    for (kk = 0; kk < 3; kk++)
-                                    {
-                                        u[kk] = ob.x[aD][kk] - ob.x[aH][kk];
-                                        w[kk] = obsel.x[aA][kk] - ob.x[aH][kk];
+                                        r = sqrt(r2);
+                                        if (r < lo || r >= hi) continue;
+                                        for (kk = 0; kk < 3; kk++)
+                                        {
+                                            u[kk] = ob.x[aD][kk] - ob.x[aH][kk];
+                                            w[kk] = -dhA[kk];
+                                        }
                                     }
                                     for (kk = 0; kk < 3; kk++)
                                     {
@@ -1600,14 +1642,14 @@ int main(int argc, char *argv[])
                     {
                         if (cutmatrix != NULL)
                         {
-                            gcd_pair_counts_cut(&ob, &obsel, fr.box,
+                            gcd_pair_counts_cut(&ob, &obsel, &pbc,
                                                 o->shell_lo[s], o->shell_hi[s],
                                                 cutmatrix, cut_nspb,
                                                 samegrp, paircounts);
                         }
                         else
                         {
-                            gcd_pair_counts(&ob, &obsel, fr.box,
+                            gcd_pair_counts(&ob, &obsel, &pbc,
                                             o->shell_lo[s], o->shell_hi[s],
                                             samegrp, paircounts);
                         }
@@ -1875,23 +1917,14 @@ int main(int argc, char *argv[])
                     o->den[spcell] += 1.0;
                     for (j = 0; j < obsel.nmol; j++)
                     {
-                        double dd = 0.0;
+                        double dd;
+                        rvec   ddx;
                         if (sel != NULL && strcmp(ref, sel) == 0 && j == m)
                         {
                             continue;   /* exclude the self pair */
                         }
-                        for (k = 0; k < 3; k++)
-                        {
-                            double dx = ob.cen[m][k] - obsel.cen[j][k];
-                            double L  = fr.box[k][k];
-                            if (gcd_pbc[k] && L > 0.0)
-                            {
-                                while (dx >  0.5*L) dx -= L;
-                                while (dx < -0.5*L) dx += L;
-                            }
-                            dd += dx*dx;
-                        }
-                        dd = sqrt(dd);
+                        pbc_dx(&pbc, ob.cen[m], obsel.cen[j], ddx);
+                        dd = sqrt(ddx[0]*ddx[0] + ddx[1]*ddx[1] + ddx[2]*ddx[2]);
                         if (dd >= rlo && dd < rhi)
                         {
                             int rb = (int)((dd - rlo)/dr);
@@ -2059,19 +2092,10 @@ int main(int argc, char *argv[])
 
                     for (j = 0; j < obsel.nmol; j++)
                     {
-                        double rc2 = 0.0, rc;
-                        for (k = 0; k < 3; k++)
-                        {
-                            double dx = ob.cen[m][k] - obsel.cen[j][k];
-                            double L  = fr.box[k][k];
-                            if (gcd_pbc[k] && L > 0.0)
-                            {
-                                while (dx >  0.5*L) dx -= L;
-                                while (dx < -0.5*L) dx += L;
-                            }
-                            rc2 += dx*dx;
-                        }
-                        rc = sqrt(rc2);
+                        double rc;
+                        rvec   dcen;
+                        pbc_dx(&pbc, ob.cen[m], obsel.cen[j], dcen);
+                        rc = sqrt(dcen[0]*dcen[0] + dcen[1]*dcen[1] + dcen[2]*dcen[2]);
                         if (rc < rmin || rc >= rmax)
                         {
                             continue;
@@ -2082,18 +2106,10 @@ int main(int argc, char *argv[])
                             for (bb = obsel.mol_start[j]; bb < obsel.mol_start[j+1]; bb++)
                             {
                                 int    tb = top.atoms.atom[obsel.atom[bb]].type;
-                                double r2 = 0.0, r6, c6, c12, rr;
-                                for (k = 0; k < 3; k++)
-                                {
-                                    double dv = ob.x[aa][k] - obsel.x[bb][k];
-                                    double L  = fr.box[k][k];
-                                    if (gcd_pbc[k] && L > 0.0)
-                                    {
-                                        while (dv >  0.5*L) dv -= L;
-                                        while (dv < -0.5*L) dv += L;
-                                    }
-                                    r2 += dv*dv;
-                                }
+                                double r2, r6, c6, c12, rr;
+                                rvec   dat;
+                                pbc_dx(&pbc, ob.x[aa], obsel.x[bb], dat);
+                                r2 = dat[0]*dat[0] + dat[1]*dat[1] + dat[2]*dat[2];
                                 if (r2 < 1e-12)
                                 {
                                     continue;
@@ -2139,7 +2155,7 @@ int main(int argc, char *argv[])
                 {
                     for (j2 = i2 + 1; j2 < ob.nmol; j2++)
                     {
-                        if (cen_dist2(ob.cen[i2], ob.cen[j2], fr.box) < r2cut)
+                        if (cen_dist2(&pbc, ob.cen[i2], ob.cen[j2]) < r2cut)
                         {
                             uf_union(uf_parent, i2, j2);
                         }
@@ -2151,7 +2167,7 @@ int main(int argc, char *argv[])
                     {
                         for (j2 = 0; j2 < obsel.nmol; j2++)
                         {
-                            if (cen_dist2(ob.cen[i2], obsel.cen[j2], fr.box) < r2cut)
+                            if (cen_dist2(&pbc, ob.cen[i2], obsel.cen[j2]) < r2cut)
                             {
                                 uf_union(uf_parent, i2, ob.nmol + j2);
                             }
@@ -2161,7 +2177,7 @@ int main(int argc, char *argv[])
                     {
                         for (j2 = i2 + 1; j2 < obsel.nmol; j2++)
                         {
-                            if (cen_dist2(obsel.cen[i2], obsel.cen[j2], fr.box) < r2cut)
+                            if (cen_dist2(&pbc, obsel.cen[i2], obsel.cen[j2]) < r2cut)
                             {
                                 uf_union(uf_parent, ob.nmol + i2, ob.nmol + j2);
                             }
@@ -2269,17 +2285,7 @@ int main(int argc, char *argv[])
                     for (j = 0; j < obsel.nmol; j++)
                     {
                         double dx[3], R, H;
-                        for (k = 0; k < 3; k++)
-                        {
-                            double dv = ob.cen[m][k] - obsel.cen[j][k];
-                            double L  = fr.box[k][k];
-                            if (gcd_pbc[k] && L > 0.0)
-                            {
-                                while (dv >  0.5*L) dv -= L;
-                                while (dv < -0.5*L) dv += L;
-                            }
-                            dx[k] = dv;
-                        }
+                        pbc_dx(&pbc, ob.cen[m], obsel.cen[j], dx);
                         R = sqrt(dx[a1]*dx[a1] + dx[a2]*dx[a2]);
                         H = fabs(dx[kdim]);
                         if (R < rlo || R >= rhi || H < hlo || H >= hhi) continue;
@@ -2330,18 +2336,10 @@ int main(int argc, char *argv[])
                             }
                             for (aa = 0; aa < ob.natoms; aa++)
                             {
-                                double d2 = 0.0;
-                                for (k = 0; k < 3; k++)
-                                {
-                                    double dv = p[k] - ob.x[aa][k];
-                                    double L  = fr.box[k][k];
-                                    if (gcd_pbc[k] && L > 0.0)
-                                    {
-                                        while (dv >  0.5*L) dv -= L;
-                                        while (dv < -0.5*L) dv += L;
-                                    }
-                                    d2 += dv*dv;
-                                }
+                                rvec   dp;
+                                double d2;
+                                pbc_dx(&pbc, p, ob.x[aa], dp);
+                                d2 = dp[0]*dp[0] + dp[1]*dp[1] + dp[2]*dp[2];
                                 if (d2 < rr2)
                                 {
                                     isfree = 0;
@@ -2393,20 +2391,10 @@ int main(int argc, char *argv[])
                         {
                             int    a1 = bl->iatoms[bb + 1];
                             int    a2 = bl->iatoms[bb + 2];
-                            double r2 = 0.0, r;
-                            int    k;
-                            for (k = 0; k < 3; k++)
-                            {
-                                double dv = fr.x[a1][k] - fr.x[a2][k];
-                                double L  = fr.box[k][k];
-                                if (gcd_pbc[k] && L > 0.0)
-                                {
-                                    while (dv >  0.5*L) dv -= L;
-                                    while (dv < -0.5*L) dv += L;
-                                }
-                                r2 += dv*dv;
-                            }
-                            r = sqrt(r2);
+                            double r;
+                            rvec   dbt;
+                            pbc_dx(&pbc, fr.x[a1], fr.x[a2], dbt);
+                            r = sqrt(dbt[0]*dbt[0] + dbt[1]*dbt[1] + dbt[2]*dbt[2]);
                             {
                                 int ib = (int)((r - lo)/db);
                                 if (ib >= 0 && ib < nb)
@@ -2444,18 +2432,10 @@ int main(int argc, char *argv[])
                         double c2 = sgroup_cut[k2]*sgroup_cut[k2];
                         for (j2 = 0; j2 < sgroups[k2].nmol; j2++)
                         {
-                            double d2 = 0.0;
-                            for (kk = 0; kk < 3; kk++)
-                            {
-                                double dv = ob.cen[m][kk] - sgroups[k2].cen[j2][kk];
-                                double L  = fr.box[kk][kk];
-                                if (gcd_pbc[kk] && L > 0.0)
-                                {
-                                    while (dv >  0.5*L) dv -= L;
-                                    while (dv < -0.5*L) dv += L;
-                                }
-                                d2 += dv*dv;
-                            }
+                            double d2;
+                            rvec   dsp;
+                            pbc_dx(&pbc, ob.cen[m], sgroups[k2].cen[j2], dsp);
+                            d2 = dsp[0]*dsp[0] + dsp[1]*dsp[1] + dsp[2]*dsp[2];
                             if (d2 < c2) cnt++;
                         }
                         pos += snprintf(label + pos, sizeof(label) - pos,
@@ -2506,7 +2486,7 @@ int main(int argc, char *argv[])
                 {
                     for (j = m + 1; j < ob.nmol; j++)
                     {
-                        double d2 = cen_dist2(ob.cen[m], ob.cen[j], fr.box);
+                        double d2 = cen_dist2(&pbc, ob.cen[m], ob.cen[j]);
                         fprintf(o->ofp, "%lld %d %d %.6g\n",
                                 (long long)fr.step, m, j, sqrt(d2));
                     }
@@ -2579,18 +2559,8 @@ int main(int argc, char *argv[])
                     for (j = 0; j < obsel.nmol; j++)
                     {
                         double w[3], r2 = 0.0, rw, c, ang;
-                        for (k = 0; k < 3; k++)
-                        {
-                            double dv = obsel.cen[j][k] - ob.cen[m][k];
-                            double L  = fr.box[k][k];
-                            if (gcd_pbc[k] && L > 0.0)
-                            {
-                                while (dv >  0.5*L) dv -= L;
-                                while (dv < -0.5*L) dv += L;
-                            }
-                            w[k] = dv;
-                            r2 += dv*dv;
-                        }
+                        pbc_dx(&pbc, obsel.cen[j], ob.cen[m], w);
+                        r2 = w[0]*w[0] + w[1]*w[1] + w[2]*w[2];
                         rw = sqrt(r2);
                         if (rw < rmin || rw >= rmax) continue;
                         c = (v[0]*w[0] + v[1]*w[1] + v[2]*w[2])/(vn*rw);
@@ -2771,6 +2741,7 @@ int main(int argc, char *argv[])
             double     dt = (o->grid.ntime > 1 && ftimes != NULL)
                             ? ftimes[1] - ftimes[0] : 1.0;
             gcd_acf_from_grid(&o->grid, &dst, dt);
+            gcd_set_lagvals(&dst, ftimes, acc_index, dt);
             if (gcd_grid_write(&dst, outfn, "ACF", NULL, 1.0, note) != 0)
             {
                 gmx_fatal(FARGS, "cannot write %s", outfn);
@@ -2791,6 +2762,7 @@ int main(int argc, char *argv[])
                 clab[c] = o->shell_label[c];
             }
             gcd_survival_from_state(o, &dst, acc_index, ob.nmol, dt);
+            gcd_set_lagvals(&dst, ftimes, acc_index, dt);
             if (gcd_grid_write(&dst, outfn, "survival probability",
                                clab, 1.0, note) != 0)
             {
@@ -2807,6 +2779,7 @@ int main(int argc, char *argv[])
             double     dt = (acc_index > 1 && ftimes != NULL)
                             ? ftimes[1] - ftimes[0] : 1.0;
             gcd_msd_from_traj(o, &dst, acc_index, ob.nmol, dt);
+            gcd_set_lagvals(&dst, ftimes, acc_index, dt);
             if (gcd_grid_write(&dst, outfn, "MSD (nm^2)", NULL, 1.0, note) != 0)
             {
                 gmx_fatal(FARGS, "cannot write %s", outfn);
@@ -2822,6 +2795,7 @@ int main(int argc, char *argv[])
             double     dt = (acc_index > 1 && ftimes != NULL)
                             ? ftimes[1] - ftimes[0] : 1.0;
             gcd_vacf_from_traj(o, &dst, acc_index, ob.nmol, dt);
+            gcd_set_lagvals(&dst, ftimes, acc_index, dt);
             if (gcd_grid_write(&dst, outfn, "VACF (nm^2/ps^2)", NULL, 1.0, note) != 0)
             {
                 gmx_fatal(FARGS, "cannot write %s", outfn);
@@ -2838,6 +2812,7 @@ int main(int argc, char *argv[])
                              ? ftimes[1] - ftimes[0] : 1.0;
             const char *clab2[3] = {"r2", "r4", "alpha2"};
             gcd_ngp_from_traj(o, &dst, acc_index, ob.nmol, dt);
+            gcd_set_lagvals(&dst, ftimes, acc_index, dt);
             if (gcd_grid_write(&dst, outfn, "non-Gaussian", clab2, 1.0, note) != 0)
             {
                 gmx_fatal(FARGS, "cannot write %s", outfn);
