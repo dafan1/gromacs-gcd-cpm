@@ -391,6 +391,7 @@ mdrun_d -s run -deffnm run -ntmpi 4 \
 | 观测量 `cn`（到 `-sel` 的配位数，`-rmin/-rmax`） | ✅ |
 | 观测量 `bond`（到 `-sel` 的缔合比例，多壳 CIP/SIP/AGG） | ✅ |
 | 多分量输出（`ncomp`，`.dat`/`.meta` 带 component 标签） | ✅ |
+| reduction `acf`（自相关 vs lag，逐 cell，输出加 lag 轴） | ✅ |
 
 验证（MXENE 10V_350K_7，前 3 帧）：
 - `-ref CAT` / `-ref ANI` 正确选出 772 个粗粒离子（CAT 为 3 bead，ANI 为 1 bead）。
@@ -401,6 +402,8 @@ mdrun_d -s run -deffnm run -ntmpi 4 \
 - `cn`/`bond`（`-ref CAT -sel ANI -rmax 0.5`）：阳离子配位数 ~2.7，缔合比例 1.0。
 - `bond` 多壳（`shell=0:0.35:CIP shell=0.35:0.7:SIP shell=0.7:1.2:AGG`）：每个壳一个分量，
   CIP=0、SIP=1、AGG=1（与配位数一致）。
+- `current` 的 `reduce=acf`（400 帧）：总电流 ACF 从 C(0)=30.08 衰减到负值（−3.38），
+  符合电流自相关的反散射行为；逐 z-bin 的 ACF 输出为 (lag × z) 二维。
 
 编译：`cd build && make g_gcd_analysis -j8` → `build/src/tools/g_gcd_analysis_d`。
 
@@ -424,7 +427,7 @@ g_gcd_analysis_d -f run.trr -s run.tpr -n index.ndx \
 
 ### 待办（后续阶段）
 - P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
-- P2 续：其余观测量（efield/rdf/orient）与 reduction（acf/msd/survival）；bond 物种截断矩阵、
+- P2 续：其余观测量（efield/rdf/orient）与 reduction（msd/survival）；bond 物种截断矩阵、
   团簇（连通分量）。
 - 偶极参考点选项 `-dipole-ref origin|com|interface`；current 的分子总电荷/原子两种口径。
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。

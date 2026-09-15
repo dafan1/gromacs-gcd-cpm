@@ -74,7 +74,8 @@ typedef enum {
 
 typedef enum {
     gcdRED_AVG = 0,      /* average over frames            */
-    gcdRED_NONE          /* keep the frame (time) axis     */
+    gcdRED_NONE,         /* keep the frame (time) axis     */
+    gcdRED_ACF           /* autocorrelation vs lag         */
 } gcd_reduce_t;
 
 /* ------------------------------------------------------------------ */

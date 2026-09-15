@@ -97,6 +97,7 @@ static int parse_reduce(const char *s, gcd_reduce_t *r)
 {
     if (strcmp(s, "avg")  == 0) { *r = gcdRED_AVG;  return 0; }
     if (strcmp(s, "none") == 0) { *r = gcdRED_NONE; return 0; }
+    if (strcmp(s, "acf")  == 0) { *r = gcdRED_ACF;  return 0; }
     return 1;
 }
 
@@ -160,6 +161,54 @@ static void wrap_into_box(rvec x, const matrix box)
         }
         while (x[k] < 0.0)  x[k] += L;
         while (x[k] >= L)   x[k] -= L;
+    }
+}
+
+/* Compute the autocorrelation C(lag) = <A(t).A(t+lag)> from a per-frame grid
+ * (keep_time) and store it in dst with a leading lag axis. */
+static void gcd_acf_from_grid(const gcd_grid_t *src, gcd_grid_t *dst, double dt)
+{
+    int        ntime  = src->ntime;
+    long       ncell  = src->ncell;
+    int        ncomp  = src->ncomp;
+    int        maxlag = ntime/2;
+    gcd_axis_t ax[GCD_MAXDIM + 1];
+    int        d, lag, t, k;
+    long       c;
+
+    if (maxlag < 1)
+    {
+        maxlag = 1;
+    }
+    memset(ax, 0, sizeof(ax));
+    strncpy(ax[0].name, "lag", GCD_NAMELEN - 1);
+    ax[0].nbin = maxlag;
+    ax[0].low  = 0.0;
+    ax[0].up   = maxlag*dt;
+    for (d = 0; d < src->ndim; d++)
+    {
+        ax[d + 1] = src->axis[d];
+    }
+    gcd_grid_init(dst, src->ndim + 1, ax, 0, 1, 1);
+    dst->nsample = src->nsample;
+
+    for (lag = 0; lag < maxlag; lag++)
+    {
+        int navail = ntime - lag;
+        for (c = 0; c < ncell; c++)
+        {
+            double sum = 0.0;
+            for (t = 0; t < navail; t++)
+            {
+                long b1 = ((long)t*ncell + c)*ncomp;
+                long b2 = ((long)(t + lag)*ncell + c)*ncomp;
+                for (k = 0; k < ncomp; k++)
+                {
+                    sum += src->acc[b1 + k]*src->acc[b2 + k];
+                }
+            }
+            dst->acc[(long)lag*ncell + c] = (navail > 0) ? sum/navail : 0.0;
+        }
     }
 }
 
@@ -253,6 +302,8 @@ int main(int argc, char *argv[])
     int          *paircounts = NULL;
     int          *shellcount = NULL;
     int           shellcount_alloc = 0;
+    double       *ftimes = NULL;
+    int           ftimes_alloc = 0;
     double       *mol_charge = NULL;
     double       *mol_mass = NULL;
 
@@ -549,7 +600,8 @@ int main(int argc, char *argv[])
     /* ---------------- init grids (time axis grows dynamically) -------- */
     for (i = 0; i < nout; i++)
     {
-        int keep_time = (outs[i].reduce == gcdRED_NONE);
+        int keep_time = (outs[i].reduce == gcdRED_NONE ||
+                         outs[i].reduce == gcdRED_ACF);
         if (gcd_grid_init(&outs[i].grid, outs[i].ndim, outs[i].axis,
                           keep_time, 1, outs[i].ncomp) != 0)
         {
@@ -727,6 +779,18 @@ int main(int argc, char *argv[])
 
         acc_index++;
         iframe++;
+        if (acc_index > ftimes_alloc)
+        {
+            int old = ftimes_alloc;
+            int na  = (old > 0) ? old : 64;
+            while (na < acc_index)
+            {
+                na *= 2;
+            }
+            srenew(ftimes, na);
+            ftimes_alloc = na;
+        }
+        ftimes[acc_index - 1] = fr.time;
         for (i = 0; i < nout; i++)
         {
             gcd_grid_nextframe(&outs[i].grid);
@@ -742,6 +806,24 @@ int main(int argc, char *argv[])
         const char   *label = "count";
         const char   *clab[GCD_MAXSHELL] = {NULL};
         char          note[128];
+
+        sprintf(note, "coords=%d cen=%d ref=%s", coords, com, ref);
+        snprintf(outfn, sizeof(outfn), "%s.%s.dat", oprefix, o->name);
+
+        if (o->reduce == gcdRED_ACF)
+        {
+            gcd_grid_t dst;
+            double     dt = (o->grid.ntime > 1 && ftimes != NULL)
+                            ? ftimes[1] - ftimes[0] : 1.0;
+            gcd_acf_from_grid(&o->grid, &dst, dt);
+            if (gcd_grid_write(&dst, outfn, "ACF", NULL, 1.0, note) != 0)
+            {
+                gmx_fatal(FARGS, "cannot write %s", outfn);
+            }
+            fprintf(stderr, "wrote %s\n", outfn);
+            gcd_grid_free(&dst);
+            continue;
+        }
 
         switch (o->obs)
         {
@@ -847,6 +929,10 @@ int main(int argc, char *argv[])
     if (shellcount != NULL)
     {
         sfree(shellcount);
+    }
+    if (ftimes != NULL)
+    {
+        sfree(ftimes);
     }
     sfree(mol_charge);
     sfree(mol_mass);
