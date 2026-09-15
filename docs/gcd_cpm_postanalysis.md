@@ -527,6 +527,7 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
 | 观测量 `orient`（分子取向角分布 P(angle)，可叠加空间维） | ✅ |
 | 观测量 `velocity`（加权速度中心，三分量） | ✅ |
 | reduction `vacf`（逐分子速度自相关 vs lag，逐 cell） | ✅ |
+| 观测量 `energy`（到 `-sel` 的 LJ+Coul 分 bin，`-D` 介电常数） | ✅ |
 | `cn`/`bond` 物种截断矩阵（配置 `cutoff <spA> <spB> <r>`） | ✅ |
 
 验证（MXENE 10V_350K_7，前 3 帧）：
@@ -546,6 +547,8 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
   符合受限离子液体的量级。
 - `velocity` 的 `reduce=vacf`（200 帧，CAT）：C(0)≈0.069 (nm/ps)²，量级符合 350 K 热速度
   `3kT/m`，随 lag 衰减；`vacfz` 输出 (lag × z) 二维。
+- `energy`（CAT-ANI，`-rmax 0.7 -D 1`）：逐 z-bin 的 LJ≈−3~−14、Coul≈−490~−1000 kJ/mol
+  （每 CAT），库仑主导，符合离子-离子相互作用；分量为 `LJ`/`Coul`。
 - `rdf`（CAT 周围 ANI）：r<0.37 nm 为 0（排除体积），r≈0.46 nm 处第一配位峰 g≈4.0，
   之后振荡趋近 1；`rdfz` 输出 (r × z) 二维。
 - `orient`（CAT，`-pA1 0 -pA2 1 -pA3 2 -orient 1`）：P(angle) 对 36 个角度 bin

@@ -102,13 +102,21 @@ static int parse_obs(const char *s, gcd_obs_t *o)
     if (strcmp(s, "rdf")     == 0) { *o = gcdOBS_RDF;     return 0; }
     if (strcmp(s, "orient")  == 0) { *o = gcdOBS_ORIENT;  return 0; }
     if (strcmp(s, "velocity") == 0) { *o = gcdOBS_VELOCITY; return 0; }
+    if (strcmp(s, "energy")  == 0) { *o = gcdOBS_ENERGY;  return 0; }
     return 1;
 }
 
 static int obs_ncomp(gcd_obs_t o)
 {
-    return (o == gcdOBS_DIPOLE || o == gcdOBS_CURRENT ||
-            o == gcdOBS_VELOCITY) ? 3 : 1;
+    if (o == gcdOBS_DIPOLE || o == gcdOBS_CURRENT || o == gcdOBS_VELOCITY)
+    {
+        return 3;
+    }
+    if (o == gcdOBS_ENERGY)
+    {
+        return 2;   /* LJ, Coulomb */
+    }
+    return 1;
 }
 
 static int parse_reduce(const char *s, gcd_reduce_t *r)
@@ -457,6 +465,7 @@ int main(int argc, char *argv[])
     static int    com      = 2;
     static real   rmin     = 0.0;
     static real   rmax     = 1.2;
+    static real   epsilon  = 1.0;
     static int    coords   = 0;
     static int    molmode  = 0;
     static int    atoms    = 0;
@@ -480,7 +489,9 @@ int main(int argc, char *argv[])
         { "-rmin",    FALSE, etREAL, {&rmin},
           "Inner pair cutoff for cn/bond (nm) [0]" },
         { "-rmax",    FALSE, etREAL, {&rmax},
-          "Outer pair cutoff for cn/bond (nm) [1.2]" },
+          "Outer pair cutoff for cn/bond/energy (nm) [1.2]" },
+        { "-D",       FALSE, etREAL, {&epsilon},
+          "Dielectric constant for the energy Coulomb term [1]" },
         { "-config",  FALSE, etSTR,  {&config},
           "Config file with region/out declarations [gcd_analysis.cfg]" },
         { "-cen",     FALSE, etINT,  {&com},
@@ -910,6 +921,20 @@ int main(int argc, char *argv[])
             gmx_fatal(FARGS, "reduce=vacf requires observable 'velocity' (out '%s')",
                       outs[i].name);
         }
+        if (outs[i].obs == gcdOBS_ENERGY)
+        {
+            need_pairs = 1;
+            if (!have_sel)
+            {
+                gmx_fatal(FARGS, "energy needs a selection group (-sel)");
+            }
+            if (outs[i].reduce != gcdRED_AVG)
+            {
+                gmx_fatal(FARGS, "energy supports reduce=avg only (out '%s')",
+                          outs[i].name);
+            }
+            outs[i].ncomp = 2;
+        }
         if (outs[i].obs == gcdOBS_RDF)
         {
             need_pairs = 1;
@@ -986,6 +1011,10 @@ int main(int argc, char *argv[])
                 sp *= outs[i].axis[d].nbin;
             }
             snew(outs[i].den, sp);
+        }
+        else if (outs[i].obs == gcdOBS_ENERGY)
+        {
+            snew(outs[i].den, outs[i].grid.ncell);
         }
     }
 
@@ -1467,6 +1496,104 @@ int main(int argc, char *argv[])
                 continue;
             }
 
+            if (o->obs == gcdOBS_ENERGY)
+            {
+                int ntype = top.idef.atnr;
+                for (m = 0; m < ob.nmol; m++)
+                {
+                    rvec   xc;
+                    double coord[GCD_MAXDIM];
+                    double elj = 0.0, ecoul = 0.0;
+                    long   cell = 0;
+                    int    d, k, j, aa, bb;
+
+                    for (k = 0; k < 3; k++)
+                    {
+                        xc[k] = ob.cen[m][k];
+                    }
+                    if (wrap)
+                    {
+                        wrap_into_box(xc, fr.box);
+                    }
+                    if (!gcd_region_inside(reg, xc))
+                    {
+                        continue;
+                    }
+                    if (o->ndim > 0)
+                    {
+                        double c3[3];
+                        gcd_coord_transform((gcd_coord_t)coords, xc, center, axis, c3);
+                        for (d = 0; d < o->ndim; d++)
+                        {
+                            int comp = gcd_axis_component((gcd_coord_t)coords,
+                                                          o->axis[d].name);
+                            coord[d] = c3[comp];
+                        }
+                        cell = gcd_grid_cell(&o->grid, coord);
+                        if (cell < 0)
+                        {
+                            continue;
+                        }
+                    }
+
+                    for (j = 0; j < obsel.nmol; j++)
+                    {
+                        double rc2 = 0.0, rc;
+                        for (k = 0; k < 3; k++)
+                        {
+                            double dx = ob.cen[m][k] - obsel.cen[j][k];
+                            double L  = fr.box[k][k];
+                            if (L > 0.0)
+                            {
+                                while (dx >  0.5*L) dx -= L;
+                                while (dx < -0.5*L) dx += L;
+                            }
+                            rc2 += dx*dx;
+                        }
+                        rc = sqrt(rc2);
+                        if (rc < rmin || rc >= rmax)
+                        {
+                            continue;
+                        }
+                        for (aa = ob.mol_start[m]; aa < ob.mol_start[m+1]; aa++)
+                        {
+                            int ta = top.atoms.atom[ob.atom[aa]].type;
+                            for (bb = obsel.mol_start[j]; bb < obsel.mol_start[j+1]; bb++)
+                            {
+                                int    tb = top.atoms.atom[obsel.atom[bb]].type;
+                                double r2 = 0.0, r6, c6, c12, rr;
+                                for (k = 0; k < 3; k++)
+                                {
+                                    double dv = ob.x[aa][k] - obsel.x[bb][k];
+                                    double L  = fr.box[k][k];
+                                    if (L > 0.0)
+                                    {
+                                        while (dv >  0.5*L) dv -= L;
+                                        while (dv < -0.5*L) dv += L;
+                                    }
+                                    r2 += dv*dv;
+                                }
+                                if (r2 < 1e-12)
+                                {
+                                    continue;
+                                }
+                                c6  = top.idef.iparams[ta*ntype + tb].lj.c6;
+                                c12 = top.idef.iparams[ta*ntype + tb].lj.c12;
+                                r6  = r2*r2*r2;
+                                rr  = sqrt(r2);
+                                elj   += c12/(r6*r6) - c6/r6;
+                                ecoul += 138.935485/epsilon
+                                         * ob.charge[aa]*obsel.charge[bb]/rr;
+                            }
+                        }
+                    }
+                    o->den[cell] += 1.0;
+                    gcd_grid_accum(&o->grid, cell, acc_index, 0, elj);
+                    gcd_grid_accum(&o->grid, cell, acc_index, 1, ecoul);
+                }
+                continue;
+            }
+
             for (m = 0; m < ob.nmol; m++)
             {
                 rvec   xc;
@@ -1776,6 +1903,25 @@ int main(int argc, char *argv[])
             {
                 clab[c] = o->shell_label[c];
             }
+            scale = 1.0;
+        }
+        else if (o->obs == gcdOBS_ENERGY)
+        {
+            long cell;
+            int  c;
+            for (cell = 0; cell < o->grid.ncell; cell++)
+            {
+                if (o->den[cell] > 0.0)
+                {
+                    for (c = 0; c < o->grid.ncomp; c++)
+                    {
+                        o->grid.acc[cell*o->grid.ncomp + c] /= o->den[cell];
+                    }
+                }
+            }
+            clab[0] = "LJ";
+            clab[1] = "Coul";
+            label = "energy (kJ/mol)";
             scale = 1.0;
         }
         else if (o->obs == gcdOBS_DENSITY && coords == gcdCOORD_CART)
