@@ -137,6 +137,7 @@ static int parse_reduce(const char *s, gcd_reduce_t *r)
     if (strcmp(s, "survival") == 0) { *r = gcdRED_SURVIVAL; return 0; }
     if (strcmp(s, "msd")  == 0) { *r = gcdRED_MSD;  return 0; }
     if (strcmp(s, "vacf") == 0) { *r = gcdRED_VACF; return 0; }
+    if (strcmp(s, "ngp")  == 0) { *r = gcdRED_NGP;  return 0; }
     return 1;
 }
 
@@ -496,6 +497,83 @@ static double cen_dist2(const rvec a, const rvec b, const matrix box)
         d2 += dx*dx;
     }
     return d2;
+}
+
+/* Non-Gaussian parameters <r^2>, <r^4> and alpha2 = 3<r^4>/(5<r^2>^2)-1
+ * per spatial cell, from the stored unwrapped centre trajectories. */
+static void gcd_ngp_from_traj(const gcd_outdef_t *o, gcd_grid_t *dst,
+                              int ntime, int nmol, double dt)
+{
+    int        maxlag = ntime/2;
+    long       spcell = o->grid.ncell;
+    gcd_axis_t ax[GCD_MAXDIM + 1];
+    int        d, lag, t, m, k;
+    long       bin;
+    double    *s2 = NULL, *s4 = NULL, *den = NULL;
+
+    if (maxlag < 1)
+    {
+        maxlag = 1;
+    }
+    memset(ax, 0, sizeof(ax));
+    strncpy(ax[0].name, "lag", GCD_NAMELEN - 1);
+    ax[0].nbin = maxlag;
+    ax[0].low  = 0.0;
+    ax[0].up   = maxlag*dt;
+    for (d = 0; d < o->grid.ndim; d++)
+    {
+        ax[d + 1] = o->grid.axis[d];
+    }
+    gcd_grid_init(dst, o->grid.ndim + 1, ax, 0, 1, 3);
+    dst->nsample = ntime;
+
+    snew(s2, spcell);
+    snew(s4, spcell);
+    snew(den, spcell);
+    for (lag = 0; lag < maxlag; lag++)
+    {
+        int navail = ntime - lag;
+        for (bin = 0; bin < spcell; bin++)
+        {
+            s2[bin] = 0.0;
+            s4[bin] = 0.0;
+            den[bin] = 0.0;
+        }
+        for (t = 0; t < navail; t++)
+        {
+            for (m = 0; m < nmol; m++)
+            {
+                int    cell = o->mbin[t*nmol + m];
+                double r2 = 0.0;
+                if (cell < 0)
+                {
+                    continue;
+                }
+                for (k = 0; k < 3; k++)
+                {
+                    double a = o->mtraj[((long)t*nmol + m)*3 + k];
+                    double b = o->mtraj[((long)(t + lag)*nmol + m)*3 + k];
+                    double dv = b - a;
+                    r2 += dv*dv;
+                }
+                s2[cell] += r2;
+                s4[cell] += r2*r2;
+                den[cell] += 1.0;
+            }
+        }
+        for (bin = 0; bin < spcell; bin++)
+        {
+            double r2m = (den[bin] > 0.0) ? s2[bin]/den[bin] : 0.0;
+            double r4m = (den[bin] > 0.0) ? s4[bin]/den[bin] : 0.0;
+            double a2  = (r2m > 0.0) ? 3.0*r4m/(5.0*r2m*r2m) - 1.0 : 0.0;
+            dst->acc[((long)lag*spcell + bin)*3 + 0] = r2m;
+            dst->acc[((long)lag*spcell + bin)*3 + 1] = r4m;
+            dst->acc[((long)lag*spcell + bin)*3 + 2] = a2;
+        }
+    }
+    sfree(s2);
+    sfree(s4);
+    sfree(den);
 }
 
 int main(int argc, char *argv[])
@@ -981,6 +1059,15 @@ int main(int argc, char *argv[])
             gmx_fatal(FARGS, "reduce=vacf requires observable 'velocity' (out '%s')",
                       outs[i].name);
         }
+        if (outs[i].reduce == gcdRED_NGP)
+        {
+            if (outs[i].obs != gcdOBS_POS)
+            {
+                gmx_fatal(FARGS, "reduce=ngp requires observable 'pos' (out '%s')",
+                          outs[i].name);
+            }
+            outs[i].ncomp = 3;   /* r2, r4, alpha2 */
+        }
         if (outs[i].obs == gcdOBS_ENERGY)
         {
             need_pairs = 1;
@@ -1259,7 +1346,7 @@ int main(int argc, char *argv[])
                 continue;
             }
 
-            if (o->reduce == gcdRED_MSD)
+            if (o->reduce == gcdRED_MSD || o->reduce == gcdRED_NGP)
             {
                 if (acc_index + 1 > o->s_alloc)
                 {
@@ -1697,7 +1784,7 @@ int main(int argc, char *argv[])
                 continue;
             }
 
-            if (o->obs == gcdOBS_CLUSTER)
+        if (o->obs == gcdOBS_CLUSTER)
             {
                 int use_sel = (sel != NULL && strcmp(ref, sel) != 0);
                 int N = ob.nmol + (use_sel ? obsel.nmol : 0);
@@ -2023,6 +2110,22 @@ int main(int argc, char *argv[])
                             ? ftimes[1] - ftimes[0] : 1.0;
             gcd_vacf_from_traj(o, &dst, acc_index, ob.nmol, dt);
             if (gcd_grid_write(&dst, outfn, "VACF (nm^2/ps^2)", NULL, 1.0, note) != 0)
+            {
+                gmx_fatal(FARGS, "cannot write %s", outfn);
+            }
+            fprintf(stderr, "wrote %s\n", outfn);
+            gcd_grid_free(&dst);
+            continue;
+        }
+
+        if (o->reduce == gcdRED_NGP)
+        {
+            gcd_grid_t  dst;
+            double      dt = (acc_index > 1 && ftimes != NULL)
+                             ? ftimes[1] - ftimes[0] : 1.0;
+            const char *clab2[3] = {"r2", "r4", "alpha2"};
+            gcd_ngp_from_traj(o, &dst, acc_index, ob.nmol, dt);
+            if (gcd_grid_write(&dst, outfn, "non-Gaussian", clab2, 1.0, note) != 0)
             {
                 gmx_fatal(FARGS, "cannot write %s", outfn);
             }

@@ -527,6 +527,7 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
 | 观测量 `orient`（分子取向角分布 P(angle)，可叠加空间维） | ✅ |
 | 观测量 `velocity`（加权速度中心，三分量） | ✅ |
 | reduction `vacf`（逐分子速度自相关 vs lag，逐 cell） | ✅ |
+| reduction `ngp`（非高斯参数 `<r2> <r4> α2` vs lag，逐 cell，观测 `pos`） | ✅ |
 | 观测量 `energy`（到 `-sel` 的 LJ+Coul 分 bin，`-D` 介电常数） | ✅ |
 | 观测量 `force`（加权力中心，三分量） | ✅ |
 | 观测量 `cluster`（连通分量团簇尺寸分布，`<o>.clusters.dat`） | ✅ |
@@ -550,6 +551,7 @@ g_gcd_couple -grid <p> -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
   符合受限离子液体的量级。
 - `velocity` 的 `reduce=vacf`（200 帧，CAT）：C(0)≈0.069 (nm/ps)²，量级符合 350 K 热速度
   `3kT/m`，随 lag 衰减；`vacfz` 输出 (lag × z) 二维。
+- `pos` 的 `reduce=ngp`（200 帧，CAT）：输出 `<r2> <r4> α2`，短滞后 α2≈0.017（接近高斯）。
 - `energy`（CAT-ANI，`-rmax 0.7 -D 1`）：逐 z-bin 的 LJ≈−3~−14、Coul≈−490~−1000 kJ/mol
   （每 CAT），库仑主导，符合离子-离子相互作用；分量为 `LJ`/`Coul`。
 - `force`（CAT）：逐 z-bin 的平均力 Fx/Fy/Fz（kJ/mol/nm）。

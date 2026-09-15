@@ -86,7 +86,8 @@ typedef enum {
     gcdRED_ACF,          /* autocorrelation vs lag         */
     gcdRED_SURVIVAL,     /* pair survival probability vs lag */
     gcdRED_MSD,          /* mean square displacement vs lag */
-    gcdRED_VACF          /* per-molecule velocity autocorrelation vs lag */
+    gcdRED_VACF,         /* per-molecule velocity autocorrelation vs lag */
+    gcdRED_NGP           /* non-Gaussian parameter vs lag (needs obs=pos) */
 } gcd_reduce_t;
 
 /* ------------------------------------------------------------------ */
