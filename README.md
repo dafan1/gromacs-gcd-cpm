@@ -61,6 +61,8 @@ few extra `mdrun` options:
 | `-cpmvoltage` | `BulkOUT.dat` | potential / charge output file |
 | `-cpmcharge`  | `out_charge.txt` | per-electrode charge output |
 | `-cpmrestart` | `gcd_cpm_restart.dat` | restart state (waveform phase) |
+| `-cpmdump`    | off | per-electrode charge+potential dump (`<prefix>.dump`) for offline analysis |
+| `-cpmdumpgrid`| off | PME potential grid dump (`<prefix>.grid`; DD writes one file per rank) |
 
 Constant-potential example:
 
@@ -98,9 +100,19 @@ mdrun_d -s run -deffnm run -ntmpi 4 -ntomp 1 \
   N+2 system (`-m2 -control itpgcd.bin`), in double precision.
 - **`g_gcd_convert`** — convert the matrices between binary (row-major
   float32) and text.
+- **`g_gcd_analysis`** — universal trajectory analyser (density, RDF, energy,
+  coordination/association, VACF/MSD/ACF, structure factor, clusters, …).
+  See the user manual.
+- **`g_gcd_electrode`** — analyse the `-cpmdump` output (electrode charge /
+  current / potential time series, current autocorrelation, Green–Kubo
+  integral, positional binning).
+- **`g_gcd_couple`** — interpolate the `-cpmdumpgrid` potential at ion
+  positions (potential of mean force, local electric field).
 
 See `docs/gcd_cpm_status.md` for the full command reference, the project
-parameters (`-ewald 3.0967`, `-k …`) and validation notes.
+parameters (`-ewald 3.0967`, `-k …`) and validation notes, and
+`docs/gcd_cpm_postanalysis_manual.md` for the post-analysis toolkit
+(design: `docs/gcd_cpm_postanalysis.md`).
 
 ## Python helpers
 

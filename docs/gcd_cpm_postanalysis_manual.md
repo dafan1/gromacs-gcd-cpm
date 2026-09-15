@@ -449,3 +449,47 @@ g_gcd_couple -grid g -f run.trr -s run.tpr -n index.ndx -ref electrolyte \
 - Electrode atoms are frozen in CPM/GCD, so per-atom electrode forces are not
   written (only the electrode charge/potential, which are the meaningful
   quantities).
+
+---
+
+## 9. Migration from the old `post/` suite
+
+The original analysis programs (in the sibling `post/` directory) are
+superseded by `g_gcd_analysis`.  Key changes:
+
+| Old | New |
+|---|---|
+| `MSD_charge_para.dat` (hard-coded molecules/weights) | index groups + topology (`-ref`/`-sel`, `-cen`) |
+| `-tN1` / `-tN2` (type index) | `-ref` / `-sel` group names |
+| `-NCM` | `-cen` (0 number, 1 charge, 2 mass) |
+| `-nstart1` / `-nm1` | inferred from the topology |
+| `-dim` / `-nbin` / `-lowPos` / `-upPos` | per-output `dim:nbin:low:up` in the config |
+| fixed slab / cylinder code | region expressions + `-coords` |
+
+Old program → new usage:
+
+| Old program(s) | New |
+|---|---|
+| `9g_1Ddensity`, `9g_NumDensity_*`, `cal_numDens_1D/2D` | `density` (+ `dims`, `-coords`) |
+| `9g_msd_cm`, `cal_msd` | `pos` + `reduce=msd` |
+| `9g_VACF_cm`, `cal_vecACF` | `velocity` + `reduce=vacf` |
+| `9g_nonGaussian*` | `pos` + `reduce=ngp` |
+| `9rdf_*`, `cal_RDF_sphere/Plane` | `rdf` |
+| `9rdf_...-2D` | `rdf2d` |
+| `6rdf_...HB` | `bond` with `-pD/-pH/-pA/-bondangle` |
+| `6rdf_...Force/Electric` | `force` (grid field for `efield`) |
+| `9g_energy_bin*`, `cal_Energy_bin`, `calc_energy` | `energy` |
+| `9g_freevolume*` | `freevol` |
+| `9g_ion_nature*` | `bond` + `survival` + `cluster` |
+| `9g_ion_pair*`, `9g_IP_lifetime*`, `cal_IP_lifetime` | `bond` + `survival` |
+| `9g_clust_*` | `cluster` |
+| `9g_dipoleACF_cm`, `cal_DipoleMoment` | `dipole` + `reduce=acf` |
+| `9g_ECACF_cm`, `cal_Current` | `current` + `reduce=acf` |
+| `9g_orientation_water`, `Orient-plane-*`, `cal_Orient_*` | `orient` / `localang` |
+| `cal_StructureFactor_2D` | `sk` |
+| `9g_bondlength_cm` | `tbond` |
+| `cal_solvation_*`, `post2020_*` | `species` |
+| `9g_traj_xyz*`, `9g_distance`, `9g_mol_com_out` | `traj` / `distmat` |
+
+Not (yet) ported: the wall LJ potentials (`LJ-wall-*`), van Hove, and the
+MOF/phase-change specific tools that have no general equivalent.

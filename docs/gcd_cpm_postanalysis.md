@@ -677,14 +677,14 @@ REGRESSION_UPDATE=1 bash .../run.sh build          # 刷新 golden
 - `golden/`：55 个基准输出（文本），比对时忽略 `#` 头。
 - 验证：`run.sh` 报 `PASS: 55 files match`。
 
-### 待办（后续阶段）
-- P0：openelectrode2 / MXENE 的旧工具参考输出存档与逐位对比。
-- P2 续：`energy`/`force`/`efield` 观测量；团簇（连通分量）；结构因子；氢键角；
-  非高斯/van Hove；自由体积；拓扑键长；非周期轴 / 跟随中心。
-- 偶极参考点选项 `-dipole-ref origin|com|interface`；current 的分子总电荷/原子两种口径。
+### 待办（剩余）
+
+大部分原计划已完成（P0–P8、三斜盒、非均匀时间步、OpenMP、回归套件、用户手册）。
+仍可选的：
+
+- 偶极参考点选项 `-dipole-ref origin|com|interface`；`current` 的分子总电荷/原子两种口径。
 - 非笛卡尔 density 归一化（柱/球 Jacobian）。
-- 局部分子参考系、跟随中心（`-cyl-center-group`）。
-- 拓扑键（`F_BONDS`）/ 几何缔合判据（§3.6）。
-- 电极量深化：`g_gcd_couple` 支持 DD 网格（先拼接）。
-  （电极原子冻结，逐原子电极受力无动力学意义，故不做；如需可加"电极整体净力/应力"。）
+- 跟随中心 `-cyl-center-group`（每帧取组质心，DD 下需归约）。
+- `g_gcd_couple` 直接读 DD 的 per-rank 网格（当前需先用 `gridio.py` 拼接）。
+- van Hove、壁面 LJ 势，以及 MOF/相变专用工具中无通用对应的部分（见手册 §9）。
 
