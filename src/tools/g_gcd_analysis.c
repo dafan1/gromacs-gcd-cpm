@@ -60,6 +60,12 @@ typedef struct {
 } gcd_regdef_t;
 
 typedef struct {
+    char   a[GCD_NAMELEN];
+    char   b[GCD_NAMELEN];
+    double v;
+} gcd_cutdef_t;
+
+typedef struct {
     char          name[GCD_NAMELEN];
     gcd_obs_t     obs;
     char          region[GCD_NAMELEN];
@@ -472,6 +478,10 @@ int main(int argc, char *argv[])
     int           shellcount_alloc = 0;
     double       *ftimes = NULL;
     int           ftimes_alloc = 0;
+    gcd_cutdef_t  cuts[64];
+    int           ncut = 0;
+    double       *cutmatrix = NULL;
+    int           cut_nspb = 0;
     double       *mol_charge = NULL;
     double       *mol_mass = NULL;
 
@@ -721,9 +731,62 @@ int main(int argc, char *argv[])
             outs[nout].ndim = nd;
             nout++;
         }
+        else if (strncmp(p, "cutoff", 6) == 0 && isspace((unsigned char)p[6]))
+        {
+            char   sa[GCD_NAMELEN], sb[GCD_NAMELEN];
+            double v;
+            if (ncut >= 64)
+            {
+                gmx_fatal(FARGS, "too many cutoff lines (max 64)");
+            }
+            if (sscanf(p, "cutoff %31s %31s %lf", sa, sb, &v) != 3)
+            {
+                gmx_fatal(FARGS, "bad cutoff line: %s", line);
+            }
+            strncpy(cuts[ncut].a, sa, GCD_NAMELEN - 1);
+            cuts[ncut].a[GCD_NAMELEN - 1] = '\0';
+            strncpy(cuts[ncut].b, sb, GCD_NAMELEN - 1);
+            cuts[ncut].b[GCD_NAMELEN - 1] = '\0';
+            cuts[ncut].v = v;
+            ncut++;
+        }
         /* unknown lines are ignored */
     }
     fclose(fcfg);
+
+    /* per-species-pair cutoffs (parsed from the config above) */
+    if (ncut > 0)
+    {
+        int ci, k;
+        if (!have_sel)
+        {
+            gmx_fatal(FARGS, "cutoff lines require a selection group (-sel)");
+        }
+        snew(cutmatrix, ob.nspecies * obsel.nspecies);
+        cut_nspb = obsel.nspecies;
+        for (ci = 0; ci < ncut; ci++)
+        {
+            int ia = -1, ib = -1;
+            for (k = 0; k < ob.nspecies; k++)
+            {
+                if (strcmp(ob.species_name[k], cuts[ci].a) == 0) { ia = k; break; }
+            }
+            for (k = 0; k < obsel.nspecies; k++)
+            {
+                if (strcmp(obsel.species_name[k], cuts[ci].b) == 0) { ib = k; break; }
+            }
+            if (ia < 0 || ib < 0)
+            {
+                gmx_fatal(FARGS, "cutoff species '%s-%s' not found in the groups",
+                          cuts[ci].a, cuts[ci].b);
+            }
+            cutmatrix[ia*cut_nspb + ib] = cuts[ci].v;
+            if (sel != NULL && strcmp(ref, sel) == 0)
+            {
+                cutmatrix[ib*cut_nspb + ia] = cuts[ci].v;
+            }
+        }
+    }
 
     if (nout == 0)
     {
@@ -910,9 +973,19 @@ int main(int argc, char *argv[])
                 }
                 for (s = 0; s < o->nshell; s++)
                 {
-                    gcd_pair_counts(&ob, &obsel, fr.box,
-                                    o->shell_lo[s], o->shell_hi[s],
-                                    samegrp, paircounts);
+                    if (cutmatrix != NULL)
+                    {
+                        gcd_pair_counts_cut(&ob, &obsel, fr.box,
+                                            o->shell_lo[s], o->shell_hi[s],
+                                            cutmatrix, cut_nspb,
+                                            samegrp, paircounts);
+                    }
+                    else
+                    {
+                        gcd_pair_counts(&ob, &obsel, fr.box,
+                                        o->shell_lo[s], o->shell_hi[s],
+                                        samegrp, paircounts);
+                    }
                     memcpy(&shellcount[(long)s*ob.nmol], paircounts,
                            ob.nmol*sizeof(int));
                 }
@@ -1102,6 +1175,10 @@ int main(int argc, char *argv[])
                     for (j = 0; j < obsel.nmol; j++)
                     {
                         double dd = 0.0;
+                        if (sel != NULL && strcmp(ref, sel) == 0 && j == m)
+                        {
+                            continue;   /* exclude the self pair */
+                        }
                         for (k = 0; k < 3; k++)
                         {
                             double dx = ob.cen[m][k] - obsel.cen[j][k];
@@ -1600,6 +1677,10 @@ int main(int argc, char *argv[])
     if (ftimes != NULL)
     {
         sfree(ftimes);
+    }
+    if (cutmatrix != NULL)
+    {
+        sfree(cutmatrix);
     }
     sfree(mol_charge);
     sfree(mol_mass);

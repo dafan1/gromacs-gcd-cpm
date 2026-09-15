@@ -886,7 +886,7 @@ void gcd_pair_counts(const gcd_objects_t *a, const gcd_objects_t *b,
         for (j = 0; j < b->nmol; j++)
         {
             double d2 = 0.0;
-            if (exclude_same && a == b && i == j)
+            if (exclude_same && i == j)
             {
                 continue;
             }
@@ -902,6 +902,54 @@ void gcd_pair_counts(const gcd_objects_t *a, const gcd_objects_t *b,
                 d2 += dx*dx;
             }
             if (d2 >= rmin2 && d2 < rmax2)
+            {
+                counts[i]++;
+            }
+        }
+    }
+}
+
+void gcd_pair_counts_cut(const gcd_objects_t *a, const gcd_objects_t *b,
+                         const matrix box, double rmin, double rmax,
+                         const double *cut, int nspb,
+                         gmx_bool exclude_same, int counts[])
+{
+    int    i, j, k;
+    double rmin2 = rmin*rmin;
+    double rmax2 = rmax*rmax;
+
+    for (i = 0; i < a->nmol; i++)
+    {
+        int spa = a->mol_species[i];
+        counts[i] = 0;
+        for (j = 0; j < b->nmol; j++)
+        {
+            double c2 = rmax2;
+            double d2 = 0.0;
+            if (exclude_same && i == j)
+            {
+                continue;
+            }
+            if (cut != NULL)
+            {
+                double cc = cut[spa*nspb + b->mol_species[j]];
+                if (cc > 0.0 && cc*cc < c2)
+                {
+                    c2 = cc*cc;
+                }
+            }
+            for (k = 0; k < 3; k++)
+            {
+                double dx = a->cen[i][k] - b->cen[j][k];
+                double L  = box[k][k];
+                if (L > 0.0)
+                {
+                    while (dx >  0.5*L) dx -= L;
+                    while (dx < -0.5*L) dx += L;
+                }
+                d2 += dx*dx;
+            }
+            if (d2 >= rmin2 && d2 < c2)
             {
                 counts[i]++;
             }

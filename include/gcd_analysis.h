@@ -189,6 +189,13 @@ void gcd_pair_counts(const gcd_objects_t *a, const gcd_objects_t *b,
                      const matrix box, double rmin, double rmax,
                      gmx_bool exclude_same, int counts[]);
 
+/* As gcd_pair_counts, but cut[spa*nspb + spb] gives an extra per-species-pair
+ * upper cutoff (0 means no extra cutoff).  Species ids are mol_species. */
+void gcd_pair_counts_cut(const gcd_objects_t *a, const gcd_objects_t *b,
+                         const matrix box, double rmin, double rmax,
+                         const double *cut, int nspb,
+                         gmx_bool exclude_same, int counts[]);
+
 /* Grid handling. */
 int  gcd_grid_init(gcd_grid_t *g, int ndim, const gcd_axis_t *axis,
                    int keep_time, int ntime_alloc, int ncomp);
