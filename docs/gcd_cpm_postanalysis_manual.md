@@ -92,6 +92,9 @@ g_gcd_analysis -f traj.trr -s topol.tpr -n index.ndx \
 | `-probe`, `-dx`, `-ratom` | real | 0, 0.1, 0.15 | Free-volume probe radius, lattice spacing, obstacle radius (nm) |
 | `-tbllo`, `-tblhi`, `-tblnb` | real,real,int | 0, 1, 100 | Topology-bond length histogram bounds and bins |
 | `-nt` | int | 0 | Number of OpenMP threads (0 = system default) |
+| `-dipole-ref` | int | 0 | Dipole reference: 0 com, 1 origin, 2 `-dipole-origin` |
+| `-dipole-origin` | vec | `0 0 0` | Reference point for `-dipole-ref 2` |
+| `-current-mode` | int | 0 | Current: 0 atomwise `Σq·v`, 1 molecular `Q_mol·v_com` |
 
 ### 3.2 Config file
 
@@ -185,8 +188,8 @@ per cell.
 | `charge` | any | 1 | Mean total charge per bin (e) |
 | `mass` | any | 1 | Mean total mass per bin (amu) |
 | `count` | any | 1 | Raw count per bin |
-| `dipole` | any | x,y,z | Intramolecular dipole `Σq(r−r_com)` (e·nm) |
-| `current` | any | x,y,z | Charge-weighted velocity `Σqv` (e·nm/ps) |
+| `dipole` | any | x,y,z | Dipole `Σq(r−r_ref)` (e·nm); `-dipole-ref` selects the reference (com/origin/point) |
+| `current` | any | x,y,z | Charge current (e·nm/ps); `-current-mode 0` = `Σqv`, `1` = `Q_mol·v_com` |
 | `velocity` | any | x,y,z | Weighted velocity centre (nm/ps) |
 | `force` | any | x,y,z | Weighted force centre (kJ/mol/nm) |
 | `cn` | any | one per shell | Mean coordination number to `-sel` |

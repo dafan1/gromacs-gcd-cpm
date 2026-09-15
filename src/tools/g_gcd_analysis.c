@@ -668,6 +668,9 @@ int main(int argc, char *argv[])
     static char  *selcutoffs = NULL;
     static char  *periodic = NULL;
     static int    nt       = 0;
+    static int    dipole_ref = 0;
+    static rvec   dipole_origin = {0.0, 0.0, 0.0};
+    static int    current_mode = 0;
     static int    coords   = 0;
     static int    molmode  = 0;
     static int    atoms    = 0;
@@ -759,7 +762,13 @@ int main(int argc, char *argv[])
         { "-o",       FALSE, etSTR,  {&oprefix},
           "Output prefix [analysis]" },
         { "-nt",      FALSE, etINT,  {&nt},
-          "Number of OpenMP threads (0 = system default) [0]" }
+          "Number of OpenMP threads (0 = system default) [0]" },
+        { "-dipole-ref", FALSE, etINT, {&dipole_ref},
+          "Dipole reference: 0 com, 1 origin, 2 -dipole-origin [0]" },
+        { "-dipole-origin", FALSE, etRVEC, {dipole_origin},
+          "Reference point for -dipole-ref 2 [0 0 0]" },
+        { "-current-mode", FALSE, etINT, {&current_mode},
+          "Current: 0 atomwise sum q*v, 1 molecular Q_mol*v_com [0]" }
     };
 
     t_filenm fnm[] = {
@@ -2673,6 +2682,34 @@ int main(int argc, char *argv[])
                         gcd_grid_accum(&o->grid, cell, acc_index, s, val);
                     }
                 }
+                else if (o->obs == gcdOBS_CURRENT && current_mode == 1)
+                {
+                    /* molecular current: Q_mol * v_com (mass-weighted) */
+                    double vc[3] = {0.0, 0.0, 0.0}, msum = 0.0, qmol = 0.0;
+                    int    aa, kk;
+                    for (aa = ob.mol_start[m]; aa < ob.mol_start[m+1]; aa++)
+                    {
+                        int    g  = ob.atom[aa];
+                        double ma = ob.mass[aa];
+                        for (kk = 0; kk < 3; kk++)
+                        {
+                            vc[kk] += ma*fr.v[g][kk];
+                        }
+                        msum += ma;
+                        qmol += ob.charge[aa];
+                    }
+                    if (msum != 0.0)
+                    {
+                        for (kk = 0; kk < 3; kk++)
+                        {
+                            vc[kk] /= msum;
+                        }
+                    }
+                    for (kk = 0; kk < 3; kk++)
+                    {
+                        gcd_grid_accum(&o->grid, cell, acc_index, kk, qmol*vc[kk]);
+                    }
+                }
                 else if (o->obs == gcdOBS_DIPOLE || o->obs == gcdOBS_CURRENT ||
                          o->obs == gcdOBS_VELOCITY || o->obs == gcdOBS_FORCE)
                 {
@@ -2696,7 +2733,16 @@ int main(int argc, char *argv[])
                         {
                             if (o->obs == gcdOBS_DIPOLE)
                             {
-                                vec[kk] += w*(ob.x[aa][kk] - ob.cen[m][kk]);
+                                double ref = 0.0;
+                                if (dipole_ref == 0)
+                                {
+                                    ref = ob.cen[m][kk];
+                                }
+                                else if (dipole_ref == 2)
+                                {
+                                    ref = dipole_origin[kk];
+                                }
+                                vec[kk] += w*(ob.x[aa][kk] - ref);
                             }
                             else if (o->obs == gcdOBS_FORCE)
                             {
